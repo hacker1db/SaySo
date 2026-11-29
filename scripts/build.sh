@@ -17,7 +17,8 @@ cp Resources/Sayso.icns "$app/Contents/Resources/Sayso.icns"
 # phonon-coreml (Apache 2.0) is linked statically, so its LICENSE and NOTICE ship with the app (§4(a), §4(d)).
 third="$app/Contents/Resources/ThirdParty/phonon-coreml"
 mkdir -p "$third"
-cp .build/checkouts/phonon-coreml/LICENSE .build/checkouts/phonon-coreml/NOTICE "$third/"
+# install, not cp: SwiftPM checkouts are read-only, and cp keeps that mode, so a rebuild could not overwrite them.
+install -m 0644 .build/checkouts/phonon-coreml/LICENSE .build/checkouts/phonon-coreml/NOTICE "$third/"
 # A stable Developer ID is preferable for persistent permissions. Ad hoc signing supports local testing.
 # Prefer a real certificate: macOS ties Accessibility/Microphone grants to the signature, and ad-hoc
 # signatures change on every rebuild, which silently revokes auto-paste.

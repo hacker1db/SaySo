@@ -87,7 +87,7 @@ final class LocalTranscriber {
         catch {
             // A damaged compiled cache can make Core ML reject valid files: drop it and compile once more from the verified package.
             trace("Phonon-2 load failed, rebuilding compiled cache: %@", "\(error)")
-            LocalTranscriber.removeCompiledModels()
+            LocalTranscriber.removeCompiledModel()
             engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options)
         }
         return engine!
@@ -103,16 +103,19 @@ final class LocalTranscriber {
             guard FileManager.default.fileExists(atPath: url.path) else { bad.append(file.path); continue }
             if (try? sha256(of: url)) != file.sha256 { try? FileManager.default.removeItem(at: url); bad.append(file.path) }
         }
+        // A replaced source file changes Phonon's cache key, so its old compiled entry is never reused; no cache cleanup needed.
         guard bad.isEmpty else {
-            removeCompiledModels()
             throw NSError(domain: "Sayso", code: 4, userInfo: [NSLocalizedDescriptionKey: "The Phonon-2 model is missing or damaged (\(bad.joined(separator: ", "))). Download it again."])
         }
     }
 
-    /// Phonon caches its compiled model in ~/Library/Caches/phonon-coreml/; removing it forces a fresh compile.
-    static func removeCompiledModels() {
+    /// Removes only this model's compiled entry in ~/Library/Caches/phonon-coreml/<key>/, so the next load compiles it again.
+    /// Other revisions, and other apps' entries, are left alone.
+    static func removeCompiledModel() {
+        guard let data = try? Data(contentsOf: modelURL.appendingPathComponent("manifest.json")),
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(at: caches.appendingPathComponent("phonon-coreml"))
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("phonon-coreml").appendingPathComponent(Transcriber.cacheKey(bundle: modelURL, manifest: manifest)))
     }
 
     /// Never blocks quitting: a first-run compile can take minutes, and the process exit frees the model anyway.
