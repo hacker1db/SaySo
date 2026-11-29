@@ -140,13 +140,19 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         wireModel()
         installGestureMonitors()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.permissionTick() }
-        if LocalTranscriber.modelInstalled { startPreload() } else { setState("Phonon-2 model missing") }
         if let seconds = selfTestSeconds {
-            trace("self-test recording for %.0f s", seconds)
-            toggle()
-            guard starting || recording else { trace("self-test could not start recording"); NSApp.terminate(nil); return }
+            // Record only once Phonon-2 is loaded; the readiness guard in toggle() would otherwise skip the test.
+            guard LocalTranscriber.modelInstalled else { trace("self-test: Phonon-2 model missing"); NSApp.terminate(nil); return }
+            startPreload { [weak self] error in
+                guard let self = self else { return }
+                if let error = error { trace("self-test: Phonon-2 failed to load: %@", error.localizedDescription); NSApp.terminate(nil); return }
+                trace("self-test recording for %.0f s", seconds)
+                self.toggle()
+                if !(self.starting || self.recording) { trace("self-test could not start recording"); NSApp.terminate(nil) }
+            }
             return
         }
+        if LocalTranscriber.modelInstalled { startPreload() } else { setState("Phonon-2 model missing") }
         if !UserDefaults.standard.bool(forKey: "hasSeenWelcome") {
             openWindow()
             UserDefaults.standard.set(true, forKey: "hasSeenWelcome")
@@ -166,7 +172,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         model.onTriggerChanged = { [weak self] in
             guard let self = self else { return }
             self.gesture = TapGesture()
-            if !self.starting && !self.recording && !self.finishing { self.setState(self.readyHint) }
+            if self.speechReady && !self.starting && !self.recording && !self.finishing { self.setState(self.readyHint) }
         }
     }
 
@@ -637,7 +643,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     /// Verifies and loads Phonon-2 off the main thread. Recording stays disabled until it succeeds; a failure is shown in the
     /// menu, and damaged files are deleted so the download is offered again.
-    private func startPreload() {
+    private func startPreload(then done: ((Error?) -> Void)? = nil) {
         guard !speechLoading && !speechReady else { return }
         speechLoading = true; speechError = nil
         setState("Preparing Phonon-2… (first run takes a few minutes)")
@@ -647,6 +653,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             self.speechReady = error == nil
             self.speechError = error?.localizedDescription
             self.model.refreshPermissions()
+            done?(error)
             guard !self.recording && !self.finishing && !self.starting else { return }
             if let error = error {
                 self.setState(LocalTranscriber.modelInstalled ? "Phonon-2 failed to load · start dictation to retry" : "Phonon-2 model damaged · download it again")
@@ -698,11 +705,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arg
         // Same 10-minute ceiling as dictation. Phonon reads the file in 10 s windows rather than all at once.
         let file = try FileSource.open(url)
         guard Double(file.length) / file.processingFormat.sampleRate <= 600 else { throw NSError(domain: "Sayso", code: 5, userInfo: [NSLocalizedDescriptionKey: "Audio longer than 10 minutes is not supported."]) }
-        // Non-16 kHz input is resampled to a temporary copy that Phonon deletes when done; clear any a crash left behind.
-        let tmp = FileManager.default.temporaryDirectory
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("phonon-coreml-") && name.hasSuffix(".caf") {
-            try? FileManager.default.removeItem(at: tmp.appendingPathComponent(name))
-        }
         try LocalTranscriber.verifyInstall()
         print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(url: url).text); exit(0)
     } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
