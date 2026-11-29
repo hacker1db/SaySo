@@ -45,6 +45,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var starting = false
     private var recording = false
     private var finishing = false
+    private var speechReady = false        // Phonon-2 loaded and verified
+    private var speechError: String?       // why the last load failed, if it did
+    private var speechLoading = false
     private var transcript = ""
     private var lastTranscript = ""
     private var generation = UUID()
@@ -137,8 +140,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         wireModel()
         installGestureMonitors()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.permissionTick() }
-        setState(LocalTranscriber.modelInstalled ? "Preparing Phonon-2… (first run takes a few minutes)" : "Phonon-2 model missing")
-        transcriber.preload { [weak self] in self?.speechModelReady() }
+        if LocalTranscriber.modelInstalled { startPreload() } else { setState("Phonon-2 model missing") }
         if let seconds = selfTestSeconds {
             trace("self-test recording for %.0f s", seconds)
             toggle()
@@ -376,6 +378,15 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { permissions(); return }
         guard LocalTranscriber.modelInstalled else {
             openWindow(); downloadModel(); return
+        }
+        guard speechReady else {
+            if let reason = speechError {
+                show("Phonon-2 could not load", "\(reason)\n\nSaySo will try loading it again now.")
+                startPreload()
+            } else {
+                show("Phonon-2 is still preparing", "The first launch prepares the model for the Neural Engine, which takes a few minutes. Try again when the menu says Ready.")
+            }
+            return
         }
         let active = NSWorkspace.shared.frontmostApplication
         target = active?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? previousApp : active
@@ -620,15 +631,28 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             self.model.downloadProgress = nil
             self.model.refreshPermissions()
             if let error = error { self.show("Model download failed", error.localizedDescription); self.setState("Phonon-2 model missing"); return }
-            self.setState("Preparing Phonon-2… (first run takes a few minutes)")
-            self.transcriber.preload { [weak self] in self?.speechModelReady() }
+            self.startPreload()
         })
     }
 
-    /// Shows the ready hint once Phonon-2 has loaded, unless a dictation is already under way.
-    private func speechModelReady() {
-        guard !recording && !finishing else { return }
-        setState(readyHint)
+    /// Verifies and loads Phonon-2 off the main thread. Recording stays disabled until it succeeds; a failure is shown in the
+    /// menu, and damaged files are deleted so the download is offered again.
+    private func startPreload() {
+        guard !speechLoading && !speechReady else { return }
+        speechLoading = true; speechError = nil
+        setState("Preparing Phonon-2… (first run takes a few minutes)")
+        transcriber.preload { [weak self] error in
+            guard let self = self else { return }
+            self.speechLoading = false
+            self.speechReady = error == nil
+            self.speechError = error?.localizedDescription
+            self.model.refreshPermissions()
+            guard !self.recording && !self.finishing && !self.starting else { return }
+            if let error = error {
+                self.setState(LocalTranscriber.modelInstalled ? "Phonon-2 failed to load · start dictation to retry" : "Phonon-2 model damaged · download it again")
+                trace("Phonon-2 unavailable: %@", error.localizedDescription)
+            } else { self.setState(self.readyHint) }
+        }
     }
 
     /// ⌘W closes the window (SaySo keeps running in the menu bar); ⌘Q quits completely.
@@ -670,8 +694,17 @@ func trace(_ format: String, _ args: CVarArg...) {
 // `Sayso --transcribe <audio file>` prints the Phonon-2 transcript, to check the model install without the microphone.
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arguments.count > i + 1 {
     do {
-        let samples = try FileSource(url: URL(fileURLWithPath: CommandLine.arguments[i + 1])).readAll()
-        print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(samples).text); exit(0)
+        let url = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+        // Same 10-minute ceiling as dictation. Phonon reads the file in 10 s windows rather than all at once.
+        let file = try FileSource.open(url)
+        guard Double(file.length) / file.processingFormat.sampleRate <= 600 else { throw NSError(domain: "Sayso", code: 5, userInfo: [NSLocalizedDescriptionKey: "Audio longer than 10 minutes is not supported."]) }
+        // Non-16 kHz input is resampled to a temporary copy that Phonon deletes when done; clear any a crash left behind.
+        let tmp = FileManager.default.temporaryDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("phonon-coreml-") && name.hasSuffix(".caf") {
+            try? FileManager.default.removeItem(at: tmp.appendingPathComponent(name))
+        }
+        try LocalTranscriber.verifyInstall()
+        print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(url: url).text); exit(0)
     } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
 }
 

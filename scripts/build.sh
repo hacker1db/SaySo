@@ -8,11 +8,16 @@ fi
 app="$PWD/build/Sayso.app"
 mkdir -p "$app/Contents/MacOS"
 # SwiftPM fetches phonon-coreml (pinned in Package.swift / Package.resolved) and links its decoder statically.
-swift build -c release --product Sayso
-cp "$(swift build -c release --show-bin-path)/Sayso" "$app/Contents/MacOS/Sayso"
+# --force-resolved-versions: build exactly what Package.resolved pins (fails if it is missing or stale) instead of re-resolving.
+swift build -c release --product Sayso --force-resolved-versions
+cp "$(swift build -c release --show-bin-path --force-resolved-versions)/Sayso" "$app/Contents/MacOS/Sayso"
 cp Info.plist "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources"
 cp Resources/Sayso.icns "$app/Contents/Resources/Sayso.icns"
+# phonon-coreml (Apache 2.0) is linked statically, so its LICENSE and NOTICE ship with the app (§4(a), §4(d)).
+third="$app/Contents/Resources/ThirdParty/phonon-coreml"
+mkdir -p "$third"
+cp .build/checkouts/phonon-coreml/LICENSE .build/checkouts/phonon-coreml/NOTICE "$third/"
 # A stable Developer ID is preferable for persistent permissions. Ad hoc signing supports local testing.
 # Prefer a real certificate: macOS ties Accessibility/Microphone grants to the signature, and ad-hoc
 # signatures change on every rebuild, which silently revokes auto-paste.
