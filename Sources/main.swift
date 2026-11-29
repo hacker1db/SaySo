@@ -41,6 +41,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var engineQueue: DispatchQueue?
     private let transcriber = LocalTranscriber()
     private var collector: AudioCollector?
+    private var stream: DictationStream?
+    private var progressTimer: Timer?
+    private var recoverItem: NSMenuItem?
+    private var wordsCaptured = 0
+    static let maxSessionSeconds: Double = 7_200
     private var tapInstalled = false
     private var starting = false
     private var recording = false
@@ -107,6 +112,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         dockItem = item("Show Dock icon", action: #selector(toggleDock))
         applyDockPolicy()
         _ = item("Copy last transcript", action: #selector(copyLast))
+        if Draft.load() != nil { recoverItem = item("Recover unfinished dictation", action: #selector(recoverDraft)) }
         _ = item("Show last transcript…", action: #selector(showLast))
         menu.addItem(.separator())
         let quitItem = item("Quit SaySo completely", action: #selector(quit))
@@ -515,13 +521,20 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             engineQueue = queue
             tapInstalled = true
             collector = buffer
+            stream?.cancel(); stream = DictationStream(transcriber: transcriber, collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
+            wordsCaptured = 0
+            stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
+            stream?.start()
             recording = true; finishing = false; startedAt = Date()
             toggleItem.title = "Stop & paste"; status.button?.title = "● Recording"
             setState("Listening · \(model.trigger.stopHint) to finish")
             model.phase = .listening; pill.show(model)
-            // Keep memory bounded: stop and transcribe after ten minutes.
-            let limit = DispatchWorkItem { [weak self] in self?.stop() }
-            timeout = limit; DispatchQueue.main.asyncAfter(deadline: .now() + 600, execute: limit)
+            // Memory stays flat (transcribed audio is dropped), so long sessions are fine. This only stops a dictation left
+            // running by accident: after two hours it finishes and copies the transcript (no auto-paste, since you may have walked away).
+            let limit = DispatchWorkItem { [weak self] in self?.interruption = "Reached the 2-hour limit."; self?.stop() }
+            timeout = limit; DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxSessionSeconds, execute: limit)
+            progressTimer?.invalidate()
+            progressTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.showRecordingProgress() }
             if let seconds = selfTestSeconds {
                 DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.stop() }
             }
@@ -535,17 +548,16 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         teardownEngine()
         setState("Transcribing on this Mac…"); status.button?.title = "… SaySo"
         model.phase = .finishing
-        let id = generation, samples = collector?.take() ?? []
+        let id = generation
         collector = nil
         setupToken?.cancel(); setupToken = nil
-        trace("transcribing %d samples locally", samples.count)
-        guard samples.count >= 8_000 else { complete(id: id, error: nil); return }
-        transcriber.transcribe(samples) { [weak self] result in
+        guard let current = stream else { complete(id: id, error: nil); return }
+        let stoppedAt = Date()
+        current.finish { [weak self] text, error in
             guard let self = self else { return }
-            switch result {
-            case .success(let text): self.transcript = text; self.complete(id: id, error: nil)
-            case .failure(let error): self.complete(id: id, error: error.localizedDescription)
-            }
+            trace("stop-to-text %.2f s", Date().timeIntervalSince(stoppedAt))
+            self.transcript = text
+            self.complete(id: id, error: error?.localizedDescription)
         }
     }
 
@@ -555,6 +567,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         setupToken?.cancel(); setupToken = nil
         teardownEngine()
         collector = nil
+        stream?.cancel(); stream = nil
+        progressTimer?.invalidate(); progressTimer = nil
         starting = false; recording = false; finishing = false
         toggleItem.title = "Start dictation"; status.button?.title = "SaySo"
         model.phase = .idle; model.level = 0; pill.hide()
@@ -565,6 +579,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard starting || recording || finishing else { return }
         if starting { abandonAudioQueue() }
         generation = UUID(); cleanup()
+        Draft.clear()
         setState("Cancelled · nothing pasted")
     }
 
@@ -579,10 +594,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             trace("self-test transcript: %@", text.isEmpty ? "(empty)" : text)
             NSApp.terminate(nil); return
         }
-        guard !text.isEmpty else { setState(reason == nil ? "No speech detected" : "No transcript · try again or check microphone"); return }
+        guard !text.isEmpty else { Draft.clear(); setState(reason == nil ? "No speech detected" : "No transcript · try again or check microphone"); return }
         lastTranscript = text
         model.record(words: text.split(whereSeparator: { $0.isWhitespace }).count, seconds: Date().timeIntervalSince(startedAt))
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+        Draft.clear()   // the transcript is safe on the clipboard and in Copy last transcript now
         if let reason = reason { setState("\(reason) Transcript copied; paste manually."); return }
         trace("paste check (ax: %d, target: %@, front: %@)", AXIsProcessTrusted() ? 1 : 0, target?.bundleIdentifier ?? "none", NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none")
         guard AXIsProcessTrusted(), let destination = target, !destination.isTerminated,
@@ -617,6 +633,23 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         setState("Paste requested · copy last transcript if needed")
     }
 
+    /// Updates the menu-bar timer and the status line while recording: elapsed time and words already transcribed.
+    private func showRecordingProgress() {
+        guard recording else { return }
+        let elapsed = Int(Date().timeIntervalSince(startedAt))
+        let clock = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+        status.button?.title = "● \(clock)"
+        let words = wordsCaptured == 0 ? (elapsed < 40 ? "" : " · transcribing as you talk") : " · \(wordsCaptured.formatted()) words captured"
+        setState("Listening \(clock)\(words) · \(model.trigger.stopHint) to finish")
+    }
+
+    @objc private func recoverDraft() {
+        guard let text = Draft.load() else { recoverItem?.isHidden = true; return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+        lastTranscript = text; Draft.clear(); recoverItem?.isHidden = true
+        setState("Recovered dictation copied · ⌘V to paste")
+    }
+
     @objc private func copyLast() {
         guard !lastTranscript.isEmpty else { setState("No transcript in this session yet"); return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(lastTranscript, forType: .string)
@@ -627,6 +660,14 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     @objc private func downloadModel() {
         guard model.downloadProgress == nil else { return }
+        // SaySo never connects anywhere on its own: each download is confirmed, and goes only to huggingface.co (see DownloadGate).
+        let alert = NSAlert()
+        alert.messageText = "Download the Phonon-2 speech model?"
+        alert.informativeText = "SaySo will connect to huggingface.co once to download about 330 MB. This is the only network access SaySo makes; dictation itself never leaves this Mac."
+        alert.addButton(withTitle: "Download"); alert.addButton(withTitle: "Not Now")
+        modalVisible = true; NSApp.activate(ignoringOtherApps: true)
+        let answer = alert.runModal(); modalVisible = false
+        guard answer == .alertFirstButtonReturn else { setState("Phonon-2 model missing · download from the menu"); return }
         model.downloadProgress = 0
         setState("Downloading Phonon-2 model…")
         LocalTranscriber.downloadModels(progress: { [weak self] p in
@@ -645,9 +686,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     /// menu, and damaged files are deleted so the download is offered again.
     private func startPreload(then done: ((Error?) -> Void)? = nil) {
         guard !speechLoading && !speechReady else { return }
+        if Draft.load() != nil { trace("an unfinished dictation can be recovered from the menu") }
         speechLoading = true; speechError = nil
         setState("Preparing Phonon-2… (first run takes a few minutes)")
-        transcriber.preload { [weak self] error in
+        transcriber.preload(progress: { [weak self] text in
+            guard let self = self, !self.starting && !self.recording && !self.finishing else { return }
+            self.setState(text)
+        }) { [weak self] error in
             guard let self = self else { return }
             self.speechLoading = false
             self.speechReady = error == nil
@@ -698,14 +743,51 @@ func trace(_ format: String, _ args: CVarArg...) {
     else { try? line.write(to: url, atomically: true, encoding: .utf8) }
 }
 
+// `Sayso --stream-test <audio file> [speed]` replays a file into the live dictation path at `speed`× real time (default 1),
+// then prints how long stopping took, the real-time factor, and the transcript. It is how long sessions are tested.
+if let i = CommandLine.arguments.firstIndex(of: "--stream-test"), CommandLine.arguments.count > i + 1 {
+    let speed = CommandLine.arguments.count > i + 2 ? Double(CommandLine.arguments[i + 2]) ?? 1 : 1
+    let mode = CommandLine.arguments.count > i + 3 ? CleanupMode(rawValue: CommandLine.arguments[i + 3]) ?? .off : .off
+    MainActor.assumeIsolated {
+        do {
+            let samples = try FileSource(url: URL(fileURLWithPath: CommandLine.arguments[i + 1])).readAll()
+            let engine = LocalTranscriber()
+            let loadStart = Date()
+            engine.preload(completion: { error in
+                if let error = error { print("load failed: \(error)"); exit(1) }
+                print(String(format: "model ready in %.2f s", Date().timeIntervalSince(loadStart)))
+                let collector = AudioCollector(input: AudioCollector.format)!
+                let stream = DictationStream(transcriber: engine, collector: collector, cleaner: Cleaner.make(mode: mode, customWords: ""))
+                stream.onProgress = { words in print(String(format: "progress %.0f s: %d words", Date().timeIntervalSince(loadStart), words)) }
+                stream.start()
+                let step = 1_600, start = Date()   // 100 ms of audio per tick
+                var fed = 0
+                Timer.scheduledTimer(withTimeInterval: 0.1 / speed, repeats: true) { timer in
+                    let end = min(fed + step, samples.count)
+                    collector.append(samples: samples[fed..<end]); fed = end
+                    guard fed == samples.count else { return }
+                    timer.invalidate()
+                    let stopped = Date()
+                    stream.finish { text, error in
+                        let wait = Date().timeIntervalSince(stopped), audio = Double(samples.count) / 16_000
+                        print(String(format: "audio %.1f s · replay %.1f s · stop-to-text %.2f s · words %d · error %@", audio, stopped.timeIntervalSince(start), wait, text.split(separator: " ").count, error.map { "\($0)" } ?? "none"))
+                        print(text); Draft.clear(); exit(error == nil ? 0 : 1)
+                    }
+                }
+            })
+            RunLoop.main.run()
+        } catch { print("\(error)"); exit(1) }
+    }
+}
+
 // `Sayso --transcribe <audio file>` prints the Phonon-2 transcript, to check the model install without the microphone.
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arguments.count > i + 1 {
     do {
         let url = URL(fileURLWithPath: CommandLine.arguments[i + 1])
-        // Same 10-minute ceiling as dictation. Phonon reads the file in 10 s windows rather than all at once.
+        // Same 2-hour ceiling as dictation. Phonon reads the file in 10 s windows rather than all at once.
         let file = try FileSource.open(url)
-        guard Double(file.length) / file.processingFormat.sampleRate <= 600 else { throw NSError(domain: "Sayso", code: 5, userInfo: [NSLocalizedDescriptionKey: "Audio longer than 10 minutes is not supported."]) }
-        try LocalTranscriber.verifyInstall()
+        guard Double(file.length) / file.processingFormat.sampleRate <= DictationApp.maxSessionSeconds else { throw NSError(domain: "Sayso", code: 5, userInfo: [NSLocalizedDescriptionKey: "Audio longer than 2 hours is not supported."]) }
+        try LocalTranscriber.verifyInstall(); try ModelCache.ensureSigned()
         print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(url: url).text); exit(0)
     } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
 }

@@ -1,79 +1,219 @@
 # SaySo for Mac
 
-A small menu-bar dictation app that transcribes on your Mac with [Phonon-2](https://www.fermionresearch.com/models/phonon-2/). **Double-tap ⌘** anywhere to start talking — no holding — and **tap ⌘ once** to finish and paste into the active app. A pill at the bottom of the screen shows a live waveform with ✕ (cancel, nothing pasted) and ✓ (finish and paste). **Control–Option–Space** always works as a backup. No paid account or API key is required.
+Private dictation for your Mac menu bar. **Double-tap ⌘** anywhere and start talking. **Tap ⌘ once** to stop, and SaySo pastes the text into the app you were using. Speech becomes text **on your Mac** with [Phonon-2](https://www.fermionresearch.com/models/phonon-2/) on the Apple Neural Engine. Your audio never leaves the computer. You need no account and no API key.
 
+- **Fast and steady at any length.** SaySo transcribes while you talk. The text is ready a fraction of a second after you stop, whether you spoke for 20 seconds or 30 minutes.
+- **Long sessions are safe.** The menu bar shows a timer and the number of words captured so far. Each chunk is saved as you go, so a crash cannot lose a long dictation.
+- **Cleanup.** *Tidy* removes "um", "uh", repeated words and false starts. *Clarify* uses Apple's on-device model to make each sentence read clearly. *Custom words* fixes names and terms that the model gets wrong.
+- **Offline by default.** The only network access is the one-time model download. SaySo asks before it starts, and the download can only reach `huggingface.co`.
 
-## Install with Homebrew
+<p align="center"><img src="docs/previews/home-light.png" width="420" alt="SaySo home window"> <img src="docs/previews/pill-listening.png" width="300" alt="Recording pill"></p>
+
+## Install
+
+### Homebrew
 
 ```sh
 brew tap hacker1db/sayso https://github.com/hacker1db/SaySo
 brew install --cask sayso
 ```
 
-Apple Silicon, macOS 15+. SaySo downloads its speech model (about 330 MB) on first use.
+You need a Mac with Apple silicon and macOS 15 (Sequoia) or later. The cask installs the signed and notarized app from the latest [GitHub release](https://github.com/hacker1db/SaySo/releases). Update with `brew upgrade --cask sayso`.
 
-## Releasing
-
-Push a version tag on `main`, for example `git tag v0.2.0 && git push origin v0.2.0`. `.github/workflows/release.yml` builds, signs with Developer ID (hardened runtime), notarizes and staples, signs the zip with cosign (keyless, GitHub OIDC), publishes the GitHub Release, and bumps `Casks/sayso.rb` on `main`.
-
-Repository secrets the release workflow reads (names only; values live in GitHub settings):
-
-- `MACOS_CERT_P12`: base64 of the Developer ID Application certificate exported as .p12
-- `MACOS_CERT_PASSWORD`: the .p12 export password
-- `APPLE_ID`, `APPLE_TEAM_ID`: the Apple account and team used for notarization
-- `APPLE_APP_PASSWORD`: an app-specific password for `notarytool`
-
-## Shortcut
-
-Choose the key in **SaySo › Shortcut**: Command (either side, default), Right ⌘, Left ⌘, Right ⌥, fn/Globe, or Control–Option–Space only. A tap counts only when the key is pressed alone and released within 0.35 s; the second tap must follow within 0.4 s. Any other key, modifier, the other ⌘ key, or a mouse click during the press cancels the gesture, so ⌘C, ⌘V and ⌘-click never start or stop dictation. If you pick fn, first change macOS Dictation's “Press fn twice” shortcut, or both will start. Key gestures are observed passively (nothing is swallowed) and need the same Accessibility permission as auto-paste; without it, use Control–Option–Space.
-
-## Build and use
-
-Requires Apple silicon, macOS 15+ and Xcode Command Line Tools with Swift 6. SwiftPM fetches the `phonon-coreml` package during the build. On your Mac:
+To check a release download, verify its cosign signature:
 
 ```sh
-xcode-select --install # only if not already installed
-./scripts/build.sh
-cp -R "build/Sayso.app" /Applications/
-open "/Applications/Sayso.app"
+cosign verify-blob --bundle Sayso-vX.Y.Z.zip.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/hacker1db/SaySo/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com Sayso-vX.Y.Z.zip
 ```
 
-1. SaySo downloads its speech model automatically on first use (about 330 MB), then prepares it for the Neural Engine. That takes a few minutes once per Mac; the menu shows when it is ready.
-1. From the **SaySo** menu, select **Enable microphone…** and grant access.
-2. Select **Enable automatic paste…**, grant Accessibility access in System Settings, then restart the app if required.
-3. Put the cursor in a normal text field in Notes, **double-tap ⌘**, speak, then **tap ⌘** (or press ⌃⌥Space before and after).
-4. Without Accessibility access, the transcript is copied: press **⌘V** yourself. **Copy last transcript** recovers the latest result.
+### From source
 
-Copy/install before granting permissions; changing the bundle path or rebuilding an ad hoc signed app can make macOS require permission again. Set `SIGNING_IDENTITY` when building if you have a Developer ID certificate. This is a local build, not a notarized distribution.
+You need Xcode or the Command Line Tools with Swift 6 (`xcode-select --install`).
 
-## Speech and privacy
+```sh
+git clone https://github.com/hacker1db/SaySo && cd SaySo
+./scripts/build.sh
+cp -R build/Sayso.app /Applications/ && open /Applications/Sayso.app
+```
 
-SaySo transcribes **only on this Mac** with **Phonon-2** (Fermion Research; English; 0.6B parameters, derived from NVIDIA Parakeet TDT 0.6B v3) on the Neural Engine, through the [`phonon-coreml`](https://github.com/fermionresearch/phonon-coreml) Swift package pinned to 1.1.1. The model comes from [FermionResearch/Phonon-2-CoreML](https://huggingface.co/FermionResearch/Phonon-2-CoreML) at a pinned commit, each file checked against its sha256, into `~/Library/Application Support/Sayso/models/Phonon-2-CoreML`. Its compiled form is cached in `~/Library/Caches/phonon-coreml/`. It does not use Apple Speech or any cloud service.
+Copy the app into `/Applications` **before** you grant permissions. macOS ties permissions to the app's location and signature. A local build is ad hoc signed unless you set `SIGNING_IDENTITY` (see [Signing](#signing-and-releasing)). Because of that, macOS can ask for permissions again after a rebuild. The Keychain can also ask once for access to the model signing key.
 
-Licenses: model weights CC-BY-4.0; `phonon-coreml` Apache 2.0. Its greedy decoder ships as a prebuilt static library (`PhononTDT.xcframework`) without C source.
+## First run
 
-**Isolate my voice (lowers music slightly)** is off by default. When on, Apple voice processing cancels audio this Mac is playing and suppresses background noise, but macOS always lowers other audio somewhat while it runs (SaySo requests the minimum). Near-silent recordings are skipped instead of transcribed. Music in the room from another device is reduced but not removed; headphones avoid the problem entirely.
+1. **Download the model.** SaySo asks before it connects anywhere. It then downloads Phonon-2 (about 330 MB) from a pinned Hugging Face commit and checks each file against a pinned SHA-256 hash.
+2. **Prepare the model.** SaySo compiles and signs the model for your Mac's Neural Engine. This happens **once per Mac** and takes about 3 minutes. The menu shows each step. Later launches load the model in about 1 second.
+3. **Permissions.** Select **Enable microphone…** from the menu. Then select **Enable automatic paste…** and allow SaySo under *Accessibility*. Without Accessibility, SaySo copies the transcript instead, and you press ⌘V yourself.
+4. Put the cursor in a text field, **double-tap ⌘**, talk, then **tap ⌘**.
 
-Audio is kept in memory only while you dictate and is discarded after transcription. The last transcript stays in memory until quitting and on the system clipboard until replaced; universal clipboard or clipboard managers can retain it. The app does not read surrounding text or take screenshots. Recording stops and transcribes automatically after ten minutes.
+## Using it
 
-## Limits and verification
+| Action | How |
+|---|---|
+| Start | Double-tap the shortcut key (default ⌘), or press ⌃⌥Space |
+| Finish and paste | Tap the key once, press ⌃⌥Space, or click ✓ in the pill |
+| Cancel (nothing pasted) | Click ✕ in the pill |
+| Paste again | Menu › **Copy last transcript** |
 
-- `Sayso --transcribe <audio file>` prints the Phonon-2 transcript without opening the app, to check the model install.
-- No LLM cleanup, personal dictionary, command mode, meetings, or persistent recording history.
-- Automatic paste uses the clipboard and Command-V. It waits up to two seconds for Control/Option/Shift/Command to be released, then only requests paste if the original application still has focus and the clipboard has not changed. Microphone changes, early recognition completion, errors and time limits recover the transcript without automatic paste. Clipboard recovery remains available if an app rejects it. Switching fields inside one app cannot be detected; stop dictation before changing fields. Do not dictate into password fields.
-- Global shortcut conflicts are reported in the menu. The home window (menu › **Open SaySo…**) shows permissions, the shortcut picker, privacy settings and stats. Stats are three counters (words, recording minutes, day streak) in UserDefaults; no transcript text is stored.
-- `scripts/test.sh` runs the tap-gesture checks; `Sayso --render-previews <dir>` renders the window and pill to PNG without touching the desktop.
-- This source was authored on Linux. **GitHub’s macOS CI compiles and code-signature-checks the app. Live permission dialogs, audio recognition, shortcut delivery, and paste have not been verified on a Mac yet.** Do not treat it as a tested release until the acceptance checks below pass.
-- Portable checks: `bash -n scripts/build.sh`; Python’s `plistlib` validates the purpose strings, executable name and deployment target. These checks do not compile Swift.
+### Long sessions
 
-## Mac acceptance check
+You can talk for as long as you need, for example to plan a project in a T3 Code thread for half an hour.
 
-Build and verify the code signature; test microphone denial and approval; test dictation with networking off; test with the model file missing; dictate into Notes and a browser text field; verify no auto-paste after switching apps; verify copy-last recovery; finish an empty recording; test timeout and microphone disconnect. Actual Mac results must be recorded before claiming this works end-to-end.
+- SaySo cuts the audio at natural pauses, about every 30 seconds, and transcribes each chunk in the background while you keep talking. Transcribed audio is removed from memory, so memory use stays flat over a long session.
+- The menu bar shows `● 12:34`. The status line shows the number of words captured so far, so you know it is working.
+- After each chunk, SaySo saves the transcript so far to a private file (`~/Library/Application Support/Sayso/unfinished-dictation.txt`, readable only by you). SaySo deletes this file when the text reaches your clipboard or when you cancel. If SaySo stops in the middle of a session, the next launch shows **Recover unfinished dictation** in the menu.
+- A session that runs for **2 hours** stops automatically. This only catches a recording that someone left running. The transcript is copied, not pasted.
 
-This independently written app follows the documented dictation workflow. It does not contain Wispr Flow code or model assets, and does not reproduce its proprietary transcription quality.
+### Cleanup and custom words
+
+Open **SaySo › Cleanup**:
+
+| Mode | What it does |
+|---|---|
+| **Off** | Pastes exactly what Phonon-2 heard |
+| **Tidy** (default) | Removes filler sounds (um, uh, er, hmm), repeated words ("the the") and short restarts ("I want I want to"), and fixes capitals and spacing. It runs instantly and does not change any other words. "Like" and "you know" stay, because they often carry meaning. |
+| **Clarify** | Runs Tidy right away. Then Apple's on-device foundation model rewrites each chunk in the background so it reads clearly, and keeps your meaning, names and numbers. Apple's model takes about 15–40 s for each 30-second chunk. When you stop, SaySo waits **at most 4 s** for rewrites that are still running. Any chunk that is not ready by then keeps its Tidy text, so the wait after you stop stays short. Clarify needs Apple Intelligence on macOS 26. If the model is not available, refuses, or returns text that is much shorter or longer than the input, SaySo uses the Tidy text. |
+
+**Custom words** have one rule per line in the form `heard => wanted`, for example `say so => SaySo` or `cube control => kubectl`. The rules match whole words and ignore case. They apply in every mode.
+
+### Shortcut
+
+Choose the key in **SaySo › Shortcut**: Command (either side, default), Right ⌘, Left ⌘, Right ⌥, fn/Globe, or Control–Option–Space only.
+
+- A tap counts only when you press the key alone and release it within 0.35 s. The second tap must follow within 0.4 s.
+- If you press any other key or modifier, the other ⌘ key, or a mouse button while the key is down, the gesture is cancelled. This means ⌘C, ⌘V and ⌘-click never start or stop dictation.
+- SaySo only observes key gestures and blocks no keys. This needs the Accessibility permission. Without Accessibility, use Control–Option–Space.
+- If you choose fn, first change the macOS Dictation shortcut "Press fn twice". Otherwise both start.
+
+## Performance
+
+The results below come from an Apple silicon Mac on macOS 26. Each test played a recording into the live dictation path at real time (`Sayso --stream-test`).
+
+| Speech length | Words | Wait after you stop | Peak memory |
+|---|---|---|---|
+| 5 min | 763 | 0.19 s | 1.27 GB (includes the one-time first-run compile) |
+| 10 min | 1,506 | 0.12 s | 848 MB (before transcribed audio was removed from memory) |
+| 31 min | 4,542 | 0.20 s | about 330 MB, flat for the whole session |
+
+In the 31-minute test, Tidy removed all 38 "um"s. The unfinished-dictation file grew every few minutes and was deleted at the end. In a separate test, the process was killed with `kill -9` partway through. The file still held every finished chunk, and only its owner could read it (mode `600`).
+
+- **First launch on a Mac:** about 200 s to compile and sign the model. This happens once.
+- **Later launches:** about 1.4 s.
+- **Accuracy:** Fermion Research reports a 5.21% average word error rate on the Open ASR Leaderboard English sets.
+
+## Privacy and security
+
+**What leaves your Mac:** nothing, except the model download you confirm.
+- The download session only allows `https://huggingface.co` and its CDN (`*.hf.co`). It refuses other hosts, including in redirects. It keeps no cookies and no cache.
+- `scripts/check-network.sh` runs in CI. It fails the build if any other source file uses a networking API.
+- Recognition, cleanup and Clarify all run on your Mac.
+
+**Model integrity.** SaySo pins the model to one Hugging Face commit and checks each file against a SHA-256 hash.
+- SaySo checks the hashes again **before every load**. It deletes a damaged or changed file, and offers the download again.
+- SaySo compiles the model itself and signs the compiled copy with HMAC-SHA256. The signing key is a random 256-bit secret in your login Keychain. If the signature does not match on the next load, SaySo deletes the compiled copy and compiles it again from the checked files.
+- **Limit:** a program that already runs as your user could still replace files between the check and the load. A program with that access could also replace SaySo itself, so this is out of scope.
+
+**Build and code.**
+- `phonon-coreml` is pinned exactly in `Package.swift` and `Package.resolved`. The build uses `--force-resolved-versions`, so it cannot pick up a different version.
+- The app uses the hardened runtime. Its only entitlement is microphone input, and library validation is on.
+- `phonon-coreml` ships its decoder as a prebuilt static library. That library imports only libc, math and pthread symbols. It does not use networking or start other programs.
+
+**What SaySo stores on your Mac:**
+- Your shortcut, cleanup mode and custom words.
+- Three counters: words, minutes and streak.
+- The model and its signed compiled copy.
+- During a dictation only, the unfinished-dictation file.
+
+SaySo keeps no audio and no transcript history. The last transcript stays in memory until you quit, and on the clipboard until something replaces it. Universal Clipboard and clipboard managers can keep a copy. SaySo does not read the text around the cursor and does not take screenshots.
+
+**Isolate my voice** is off by default. When on, Apple voice processing cancels sound your Mac is playing and reduces background noise. While it runs, macOS lowers the volume of other audio a little.
+
+## Credits and licenses
+
+- **Phonon-2** speech model by [Fermion Research](https://www.fermionresearch.com/models/phonon-2/) ([Core ML weights](https://huggingface.co/FermionResearch/Phonon-2-CoreML)), licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
+- Phonon-2 is derived from **[NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)** by NVIDIA, licensed CC-BY-4.0. Thank you to NVIDIA for releasing the original model, and to Fermion Research for the compact Neural Engine version.
+- SaySo does not change the weights. It downloads them as published and compiles them for the Neural Engine on your Mac.
+- **[phonon-coreml](https://github.com/fermionresearch/phonon-coreml)** 1.1.1 by Fermion Research, licensed Apache 2.0. Its `LICENSE` and `NOTICE` ship in `SaySo.app/Contents/Resources/ThirdParty/phonon-coreml/`.
+
+SaySo is an independent app. It does not contain code or model files from any commercial dictation product.
+
+## Command line
+
+The app binary also runs some checks from a terminal. Replace `$APP` with `/Applications/Sayso.app/Contents/MacOS/Sayso`.
+
+| Command | Purpose |
+|---|---|
+| `$APP --transcribe <audio>` | Transcribes a file (any format AVFoundation reads, up to 2 h). Use it to check the model install. |
+| `$APP --stream-test <audio> [speed] [off\|tidy\|clarify]` | Plays a file into the live dictation path at `speed`× real time. Prints progress, the wait after stopping, and the transcript. |
+| `$APP --self-test <seconds>` | Records from the microphone for that many seconds through the full app path. |
+| `$APP --render-previews <dir>` | Renders the window and pill to PNG files. |
+
+Logs are in `~/Library/Logs/Sayso.log`.
+
+## Development
+
+```sh
+./scripts/build.sh   # SwiftPM release build → build/Sayso.app, signed
+./scripts/test.sh    # shortcut, statistics and cleanup tests, plus the network check
+```
+
+The main source files:
+- `Sources/Transcriber.swift`: model download, loading, the streaming dictation pipeline and cleanup wiring.
+- `Sources/ModelCache.swift`: the signed compiled model.
+- `Sources/TextCleanup.swift`: Tidy and custom words.
+- `Sources/Clarifier.swift`: Clarify.
+- `Sources/main.swift`: the app.
+- `Sources/UI.swift`: the windows.
+
+CI (`.github/workflows/build.yml`) runs the tests, the build, a signature check, and preview rendering on every push and pull request.
+
+## Signing and releasing
+
+To release, push a version tag on `main`:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` then does the following:
+1. Builds the app and signs it with your Developer ID, using the hardened runtime.
+2. Notarizes and staples it.
+3. Signs the zip with cosign, without a key, through GitHub OIDC.
+4. Publishes the GitHub release.
+5. Updates `Casks/sayso.rb` on `main`.
+
+The workflow needs these repository secrets. Set them once with `gh secret set`:
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERT_P12` | base64 of your **Developer ID Application** certificate, exported from Keychain Access as a `.p12` file: `base64 -i cert.p12 \| gh secret set MACOS_CERT_P12` |
+| `MACOS_CERT_PASSWORD` | the password you set when you exported the `.p12` |
+| `APPLE_ID` | your Apple developer account email |
+| `APPLE_TEAM_ID` | your 10-character Team ID (developer.apple.com › Membership) |
+| `APPLE_APP_PASSWORD` | an app-specific password from account.apple.com › Sign-In and Security |
+
+To sign a local build with the same identity, run `SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build.sh`.
+
+## Limits
+
+- English only.
+- Phonon-2's Core ML runtime has no hot-word or vocabulary biasing. Use **Custom words** to fix terms after transcription.
+- Auto-paste uses the clipboard and ⌘V.
+  - Before it pastes, SaySo waits up to 2 s for you to release modifier keys.
+  - It pastes only if the original app still has focus and the clipboard has not changed.
+  - SaySo cannot detect a switch between fields inside one app.
+  - Do not dictate into password fields.
+- SaySo copies the transcript without pasting it in these cases: a microphone change, a transcription error, or the 2-hour limit.
 
 ## Statistics
 
-Open **Statistics** in the app window for lifetime words, dictation time, average speed, and estimated time saved versus typing at 40 words per minute. Recorded time includes transcription processing; savings exclude editing and are clamped to zero. Existing local counters carry over, and Privacy → Reset stats clears them. No transcript history is stored.
+**Statistics** in the app window shows:
+- lifetime words
+- dictation time
+- average speed
+- estimated time saved compared to typing at 40 words per minute
 
-The bundle identifier (`dev.hacker1db.personal-dictation`), `Sayso.app` executable and release filenames, and existing data paths retain their original spelling for compatibility with installed copies.
+To clear them, use Privacy › Reset stats.
+
+Some names keep their original spelling so that installed copies keep working: the bundle identifier (`dev.hacker1db.personal-dictation`), the `Sayso.app` executable and release file names, and the data paths.
