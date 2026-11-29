@@ -16,6 +16,8 @@ final class AppModel: ObservableObject {
     @Published var modelReady = false
     @Published var axGranted = false
     @Published var trigger: ShortcutTrigger { didSet { save(trigger.rawValue, "trigger") } }
+    @Published var cleanupMode: CleanupMode { didSet { save(cleanupMode.rawValue, "cleanupMode") } }
+    @Published var customWords: String { didSet { save(customWords, "customWords") } }
     @Published private(set) var totalWords: Int
     @Published private(set) var totalSeconds: Double
     @Published private(set) var streak: Int
@@ -37,6 +39,8 @@ final class AppModel: ObservableObject {
         let d = UserDefaults.standard
         self.persist = persist
         trigger = persist ? (ShortcutTrigger(rawValue: d.string(forKey: "trigger") ?? "") ?? .eitherCommand) : .eitherCommand
+        cleanupMode = persist ? (CleanupMode(rawValue: d.string(forKey: "cleanupMode") ?? "") ?? .tidy) : .tidy
+        customWords = persist ? (d.string(forKey: "customWords") ?? "say so => SaySo") : "say so => SaySo"
         totalWords = persist ? d.integer(forKey: "statWords") : 0
         totalSeconds = persist ? d.double(forKey: "statSeconds") : 0
         streak = persist ? d.integer(forKey: "statStreak") : 0
@@ -155,14 +159,15 @@ struct SoftButton: ButtonStyle {
 // MARK: - Main window
 
 enum Page: String, CaseIterable, Identifiable {
-    case home, statistics, shortcut, permissions, privacy
+    case home, statistics, shortcut, cleanup, permissions, privacy
     var id: String { rawValue }
-    var title: String { ["Home", "Statistics", "Shortcut", "Permissions", "Privacy"][Page.allCases.firstIndex(of: self)!] }
+    var title: String { ["Home", "Statistics", "Shortcut", "Cleanup", "Permissions", "Privacy"][Page.allCases.firstIndex(of: self)!] }
     var icon: String {
         switch self {
         case .home: return "house"
         case .statistics: return "chart.bar"
         case .shortcut: return "command"
+        case .cleanup: return "wand.and.stars"
         case .permissions: return "checkmark.shield"
         case .privacy: return "lock"
         }
@@ -204,6 +209,7 @@ struct MainView: View {
             case .statistics: StatisticsPage(model: model)
             case .shortcut: ShortcutPage(model: model)
             case .permissions: PermissionsPage(model: model)
+            case .cleanup: CleanupPage(model: model)
             case .privacy: PrivacyPage(model: model)
             }
         }
@@ -464,6 +470,41 @@ struct PermissionsPage: View {
     }
 }
 
+struct CleanupPage: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let theme = Theme(scheme)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Cleanup").font(.system(size: 30, weight: .semibold))
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("", selection: $model.cleanupMode) {
+                    ForEach(CleanupMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                Text(model.cleanupMode.detail).font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                if model.cleanupMode == .clarify {
+                    let state = Clarifier.availability
+                    Label(state.reason, systemImage: state.ok ? "checkmark.circle" : "exclamationmark.circle")
+                        .font(.system(size: 12)).foregroundStyle(state.ok ? Theme.ok : Theme.warn)
+                }
+            }
+            .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Custom words").font(.system(size: 15, weight: .semibold))
+                Text("One per line: what Phonon-2 writes => what you want. Whole words, any case. Applied in every mode.")
+                    .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $model.customWords)
+                    .font(.system(size: 13, design: .monospaced)).frame(minHeight: 90)
+                    .scrollContentBackground(.hidden).padding(6)
+                    .background(RoundedRectangle(cornerRadius: 8).stroke(theme.muted.opacity(0.4)))
+            }
+            .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
+        }
+    }
+}
+
 struct PrivacyPage: View {
     @ObservedObject var model: AppModel
     @Environment(\.colorScheme) private var scheme
@@ -474,7 +515,13 @@ struct PrivacyPage: View {
             Text("Privacy").font(.system(size: 30, weight: .semibold))
             VStack(alignment: .leading, spacing: 8) {
                 Text("Local only").font(.system(size: 15, weight: .semibold))
-                Text("Speech is transcribed by Phonon-2 on this Mac\u{2019}s Neural Engine. SaySo never uses Apple Speech or any cloud service.")
+                Text("Speech is transcribed by Phonon-2 on this Mac\u{2019}s Neural Engine. SaySo never uses Apple Speech or any cloud service. The only network access is the one-time model download from huggingface.co, which asks first.")
+                    .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Credits").font(.system(size: 15, weight: .semibold))
+                Text("Phonon-2 by Fermion Research, derived from NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0). Runs through phonon-coreml (Apache 2.0). Licenses are in SaySo.app/Contents/Resources/ThirdParty.")
                     .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))

@@ -31,8 +31,9 @@ final class LocalTranscriber {
             guard i < pending.count else { DispatchQueue.main.async { completion(nil) }; return }
             let file = pending[i], destination = modelURL.appendingPathComponent(file.path)
             let source = URL(string: "https://huggingface.co/FermionResearch/Phonon-2-CoreML/resolve/\(revision)/\(file.path)")!
+            guard DownloadGate.allows(source) else { DispatchQueue.main.async { completion(NSError(domain: "Sayso", code: 8, userInfo: [NSLocalizedDescriptionKey: "Blocked a download outside huggingface.co."])) }; return }
             var observation: NSKeyValueObservation?
-            let task = URLSession.shared.downloadTask(with: source) { temp, response, error in
+            let task = DownloadGate.session.downloadTask(with: source) { temp, response, error in
                 observation?.invalidate()
                 if let error = error { DispatchQueue.main.async { completion(error) }; return }
                 guard let temp = temp, (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -70,52 +71,54 @@ final class LocalTranscriber {
     /// Loads the model in the background so the first dictation is not delayed. The first run on a Mac compiles it for the
     /// Neural Engine (a minute or two per encoder size). `completion` runs on the main queue: nil once it can transcribe,
     /// or the reason it cannot (files that failed their checksum are deleted, so the download is offered again).
-    func preload(completion: ((Error?) -> Void)? = nil) {
+    func preload(progress: ((String) -> Void)? = nil, completion: ((Error?) -> Void)? = nil) {
         queue.async {
-            let result = Result { try self.loadEngine() }
+            let result = Result { try self.loadEngine(progress: progress) }
             if let completion = completion { DispatchQueue.main.async { completion(result.failure) } }
         }
     }
 
     /// Verifies every model file against its pinned sha256, then loads it. Runs on `queue` only.
-    private func loadEngine() throws -> Transcriber {
+    private func loadEngine(progress: ((String) -> Void)? = nil) throws -> Transcriber {
         if let engine = engine { return engine }
+        progress.map { p in DispatchQueue.main.async { p("Checking Phonon-2 model files…") } }
         try LocalTranscriber.verifyInstall()
-        // The 15 s encoder loads now; the 5, 10 and 35 s ones compile in the background, and the 15 s one serves until then.
-        var options = Transcriber.Options(); options.backgroundLoad = true
+        try ModelCache.ensureSigned(progress: progress.map { p in { text in DispatchQueue.main.async { p(text) } } })
+        // The 15 s and 35 s encoders load before SaySo reports Ready: dictation chunks are up to 35 s, so neither path can stall
+        // on a first-use Neural Engine compile. The 5 and 10 s encoders compile in the background; the 15 s one serves until then.
+        var options = Transcriber.Options(); options.backgroundLoad = true; options.eagerFunctions = [15, 35]
+        if let progress = progress {
+            options.progress = { phase, _ in
+                let text: String? = phase == "compiling" ? "Preparing Phonon-2 for this Mac (once, a few minutes)…"
+                    : phase.hasPrefix("loading") && phase.hasSuffix("15s") ? "Preparing Phonon-2 · step 1 of 2…"
+                    : phase.hasPrefix("loading") && phase.hasSuffix("35s") ? "Preparing Phonon-2 · step 2 of 2…" : nil
+                if let text = text { DispatchQueue.main.async { progress(text) } }
+            }
+        }
         do { engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options) }
         catch {
-            // A damaged compiled cache can make Core ML reject valid files: drop it and compile once more from the verified package.
-            trace("Phonon-2 load failed, rebuilding compiled cache: %@", "\(error)")
-            LocalTranscriber.removeCompiledModel()
+            // A damaged compiled model can make Core ML reject valid files: drop it and compile once more from the verified package.
+            trace("Phonon-2 load failed, rebuilding compiled model: %@", "\(error)")
+            ModelCache.remove()
+            try ModelCache.ensureSigned()
             engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options)
         }
         return engine!
     }
 
     /// Hashes every installed file. Mismatches are deleted so `modelInstalled` turns false and the app offers the download again.
-    /// A compiled model beside the package is never one SaySo wrote, so it is removed rather than trusted by path.
+    /// The compiled model beside the package is checked separately, by its signature (see `ModelCache`).
     static func verifyInstall() throws {
-        try? FileManager.default.removeItem(at: modelURL.appendingPathComponent("Phonon-2.mlmodelc"))
         var bad: [String] = []
         for file in files {
             let url = modelURL.appendingPathComponent(file.path)
             guard FileManager.default.fileExists(atPath: url.path) else { bad.append(file.path); continue }
             if (try? sha256(of: url)) != file.sha256 { try? FileManager.default.removeItem(at: url); bad.append(file.path) }
         }
-        // A replaced source file changes Phonon's cache key, so its old compiled entry is never reused; no cache cleanup needed.
         guard bad.isEmpty else {
+            ModelCache.remove()
             throw NSError(domain: "Sayso", code: 4, userInfo: [NSLocalizedDescriptionKey: "The Phonon-2 model is missing or damaged (\(bad.joined(separator: ", "))). Download it again."])
         }
-    }
-
-    /// Removes only this model's compiled entry in ~/Library/Caches/phonon-coreml/<key>/, so the next load compiles it again.
-    /// Other revisions, and other apps' entries, are left alone.
-    static func removeCompiledModel() {
-        guard let data = try? Data(contentsOf: modelURL.appendingPathComponent("manifest.json")),
-              let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return }
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(at: caches.appendingPathComponent("phonon-coreml").appendingPathComponent(Transcriber.cacheKey(bundle: modelURL, manifest: manifest)))
     }
 
     /// Never blocks quitting: a first-run compile can take minutes, and the process exit frees the model anyway.
@@ -153,6 +156,7 @@ final class AudioCollector {
     private let mono: AVAudioFormat
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var base = 0   // absolute index of samples[0]; audio before it was transcribed and dropped
 
     /// Uses only channel 0: with voice processing on, macOS delivers several channels and the cleaned voice is the first.
     init?(input: AVAudioFormat) {
@@ -178,7 +182,195 @@ final class AudioCollector {
         lock.lock(); samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(out.frameLength))); lock.unlock()
     }
 
-    func take() -> [Float] { lock.lock(); defer { lock.unlock() }; return samples }
+    /// Total samples recorded since the start, including ones already dropped.
+    var count: Int { lock.lock(); defer { lock.unlock() }; return base + samples.count }
+    /// Samples by absolute index. Only ranges at or after the last `discard(before:)` are still held.
+    func slice(_ range: Range<Int>) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        return Array(samples[(range.lowerBound - base)..<(range.upperBound - base)])
+    }
+    /// Drops audio that has already been handed to the model, so memory stays flat however long the dictation runs.
+    func discard(before index: Int) {
+        lock.lock(); defer { lock.unlock() }
+        let n = min(max(0, index - base), samples.count)
+        samples.removeFirst(n); base += n
+    }
+    /// Test hook: appends samples that are already 16 kHz mono.
+    func append(samples more: ArraySlice<Float>) { lock.lock(); samples.append(contentsOf: more); lock.unlock() }
+}
+
+/// The only network access SaySo makes: the model download, started by an explicit click. The session refuses any request or
+/// redirect outside huggingface.co and its CDN (*.hf.co), keeps no cookies or cache, and is never used for anything else.
+final class DownloadGate: NSObject, URLSessionTaskDelegate {
+    static let allowedHosts = ["huggingface.co"], allowedSuffixes = [".hf.co", ".huggingface.co"]
+    static func allows(_ url: URL?) -> Bool {
+        guard let url = url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return allowedHosts.contains(host) || allowedSuffixes.contains { host.hasSuffix($0) }
+    }
+    static let session: URLSession = {   // DownloadGate session
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil; config.urlCache = nil; config.httpShouldSetCookies = false
+        return URLSession(configuration: config, delegate: DownloadGate(), delegateQueue: nil)
+    }()
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard DownloadGate.allows(request.url) else { trace("blocked redirect to %@", request.url?.host ?? "?"); task.cancel(); completionHandler(nil); return }
+        completionHandler(request)
+    }
+}
+
+/// The transcript of a dictation in progress, saved after every chunk so a crash, force quit or restart cannot lose a long
+/// session. It lives in ~/Library/Application Support/Sayso/unfinished-dictation.txt (owner-only), and is deleted as soon as
+/// the transcript reaches the clipboard or the dictation is cancelled. On the next launch SaySo offers to recover it.
+enum Draft {
+    static var url: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sayso/unfinished-dictation.txt")
+    }
+    static func save(_ text: String) {
+        guard !text.isEmpty else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: url, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    static func load() -> String? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return nil }
+        return text
+    }
+    static func clear() { try? FileManager.default.removeItem(at: url) }
+}
+
+/// Per-chunk cleanup. `prepare` (Off: unchanged, Tidy/Clarify: tidied) and `finish` (custom words) are instant, so every chunk is
+/// usable at once. `refine` (Clarify only) is slow and best-effort: the stream swaps its result in when it arrives in time.
+struct Cleaner {
+    let prepare: (String) -> String
+    let finish: (String) -> String
+    let refine: ((String, @escaping (String?) -> Void) -> Void)?
+
+    static let none = Cleaner(prepare: { $0 }, finish: { $0 }, refine: nil)
+
+    static func make(mode: CleanupMode, customWords: String) -> Cleaner {
+        let custom: (String) -> String = { TextCleanup.applyCustomWords($0, rules: customWords) }
+        switch mode {
+        case .off: return Cleaner(prepare: { $0 }, finish: custom, refine: nil)
+        case .tidy: return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: nil)
+        case .clarify:
+            Clarifier.prewarm()
+            return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: { Clarifier.clarify($0, completion: $1) })
+        }
+    }
+}
+
+/// Transcribes a dictation while it is still being recorded. Every two seconds, audio beyond 35 s past the last cut is split at
+/// pauses with Phonon's own long-audio rule (cuts in the longest quiet run 25–35 s after the previous cut) and each finished chunk
+/// is transcribed in the background. Stopping then only transcribes the tail (at most ~37 s), so the wait after you stop stays
+/// about the same for a 20-second note and a 10-minute one. All methods run on the main thread.
+final class DictationStream {
+    private let transcriber: LocalTranscriber
+    private let collector: AudioCollector
+    private let cleaner: Cleaner
+    private var refining: Set<Int> = []     // chunks Clarify is still rewriting
+    private var refineCutoff = false        // set a few seconds after stop: from then on, unrefined chunks keep their Tidy text
+    static let refineGraceSeconds = 4.0
+    private var committed = 0               // samples already handed to the model
+    private var submitted = 0, received = 0
+    private var texts: [Int: String] = [:]
+    private var firstError: Error?
+    private var timer: Timer?
+    private var done: ((String, Error?) -> Void)?
+    /// Called on the main queue after each chunk with the number of words captured so far.
+    var onProgress: ((Int) -> Void)?
+    private var cancelled = false
+    private static let rate = 16_000, tickSeconds = 2.0
+
+    /// Each chunk is cleaned the moment its transcript arrives (see `Cleaner`). Clarify refinements may still be running when you
+    /// stop; the stream waits at most `refineGraceSeconds` for them, so the wait after stopping stays short and predictable.
+    init(transcriber: LocalTranscriber, collector: AudioCollector, cleaner: Cleaner = .none) {
+        self.transcriber = transcriber; self.collector = collector; self.cleaner = cleaner
+    }
+
+    func start() {
+        timer = Timer.scheduledTimer(withTimeInterval: Self.tickSeconds, repeats: true) { [weak self] _ in self?.cutFinishedChunks() }
+    }
+
+    /// Chunks that are final: every Segmenter window except the last, once more than 35 s is pending.
+    private func cutFinishedChunks() {
+        let n = collector.count
+        guard n - committed > Int(Segmenter.singleShotMaxS) * Self.rate else { return }
+        let pending = collector.slice(committed..<n)
+        let windows = Segmenter.plan(pending)
+        for w in windows.dropLast() { submit(pending[w.0..<w.1]) }
+        committed += windows.last!.0
+        collector.discard(before: committed)
+    }
+
+    private func submit(_ chunk: ArraySlice<Float>) {
+        let index = submitted; submitted += 1
+        // Strong capture on purpose: the stream stays alive until every chunk it sent has come back, even if its owner lets go.
+        transcriber.transcribe(Array(chunk)) { result in
+            guard !self.cancelled else { return }
+            switch result {
+            case .success(let text) where !text.isEmpty:
+                let base = self.cleaner.prepare(text)
+                self.texts[index] = self.cleaner.finish(base)
+                if let refine = self.cleaner.refine, !self.refineCutoff, !base.isEmpty {
+                    self.refining.insert(index)
+                    refine(base) { better in
+                        guard !self.cancelled, self.refining.remove(index) != nil else { return }
+                        if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                        self.deliverIfDone()
+                    }
+                }
+                self.received += 1
+                self.checkpoint()
+                self.deliverIfDone()
+                return
+            case .success: break
+            case .failure(let error): if self.firstError == nil { self.firstError = error }
+            }
+            self.received += 1
+            self.deliverIfDone()
+        }
+    }
+
+    private var joined: String { (0..<submitted).compactMap { texts[$0] }.filter { !$0.isEmpty }.joined(separator: " ") }
+
+    /// Saves the transcript so far (see `Draft`) and reports progress, so a crash mid-dictation loses at most one chunk.
+    private func checkpoint() {
+        let text = joined
+        Draft.save(text)
+        onProgress?(text.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
+    /// Stops cutting, transcribes what is left, and calls back on the main queue with the joined transcript. If a chunk failed,
+    /// the error comes with every chunk that did succeed, so nothing already transcribed is thrown away.
+    func finish(_ completion: @escaping (String, Error?) -> Void) {
+        timer?.invalidate(); timer = nil
+        let n = collector.count
+        trace("dictation stream: %d samples, %d chunks already sent", n, submitted)
+        if n >= 8_000 {
+            let tail = collector.slice(committed..<n)
+            if !tail.isEmpty { for w in Segmenter.plan(tail) { submit(tail[w.0..<w.1]) } }
+        }
+        committed = n; collector.discard(before: n); done = completion
+        if cleaner.refine != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.refineGraceSeconds) {
+                guard !self.cancelled else { return }
+                self.refineCutoff = true
+                if !self.refining.isEmpty { trace("clarify: %d chunks kept their Tidy text", self.refining.count) }
+                self.refining.removeAll(); self.deliverIfDone()
+            }
+        }
+        deliverIfDone()
+    }
+
+    private func deliverIfDone() {
+        // Transcription must be complete; Clarify rewrites are waited for only until the cutoff.
+        guard let done = done, received == submitted, refining.isEmpty || refineCutoff else { return }
+        self.done = nil
+        done(joined, firstError)
+    }
+
+    func cancel() { cancelled = true; timer?.invalidate(); timer = nil; done = nil }
 }
 
 private extension Result {
