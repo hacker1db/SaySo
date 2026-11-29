@@ -1,26 +1,36 @@
 import AVFoundation
+import CryptoKit
 import Foundation
+import PhononCoreML
 
-/// Local speech-to-text with whisper.cpp. Audio never leaves this Mac.
+/// Local speech-to-text with Phonon-2 (Fermion Research) on the Neural Engine. Audio never leaves this Mac.
 final class LocalTranscriber {
     static let modelURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Sayso/models/ggml-large-v3-turbo.bin")
-    static let vadURL = modelURL.deletingLastPathComponent().appendingPathComponent("ggml-silero-v5.1.2.bin")
-    static var modelInstalled: Bool { FileManager.default.fileExists(atPath: modelURL.path) }
+        .appendingPathComponent("Sayso/models/Phonon-2-CoreML", isDirectory: true)
+    static var modelInstalled: Bool { files.allSatisfy { FileManager.default.fileExists(atPath: modelURL.appendingPathComponent($0.path).path) } }
 
-    private let queue = DispatchQueue(label: "sayso.whisper")
-    private var context: OpaquePointer?
+    /// The runtime files of huggingface.co/FermionResearch/Phonon-2-CoreML at a pinned commit, with sha256 from its SHA256SUMS.
+    static let revision = "48af304c8db8bcc25307c206c199612f48479954"
+    static let files: [(path: String, sha256: String)] = [
+        ("manifest.json", "ab3fb5dfd3fc07b1d8a24379d04418f458d0443ba6359d3a5ab2f098a7d64089"),
+        ("decoder.bin", "36fa7202dda85c603af60d930ab88d7e9f0d2a619490aff46f5384db924cfa70"),
+        ("NOTICE", "b468a23a1ce2c5181ea4050432bb68713a6468ce2e452927228d24f3d56226be"),
+        ("LICENSE-WEIGHTS-CC-BY-4.0.txt", "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"),
+        ("Phonon-2.mlpackage/Manifest.json", "6ebc9309aea0e16bda9c7558521fef6307fac0afba9a5b4959fea45ed7cd0429"),
+        ("Phonon-2.mlpackage/Data/com.apple.CoreML/model.mlmodel", "4f6790ec94fe4429b10397c013563d0a51119953ff6d3da466bbcb23a25dee2a"),
+        ("Phonon-2.mlpackage/Data/com.apple.CoreML/weights/weight.bin", "93aa991318a00ed492fdbb724e7bca4e6a69c6cf671ab4f14a14ef6101e7648b"),
+    ]
 
-    /// Downloads the Whisper model (~1.6 GB) and the Silero VAD model from Hugging Face into Application Support.
+    private let queue = DispatchQueue(label: "sayso.phonon", qos: .userInitiated)
+    private var engine: Transcriber?
+
+    /// Downloads Phonon-2 Core ML (~330 MB) from Hugging Face into Application Support, verifying each file's sha256.
     static func downloadModels(progress: @escaping (Double) -> Void, completion: @escaping (Error?) -> Void) {
-        let files: [(URL, URL)] = [
-            (URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin")!, vadURL),
-            (URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin")!, modelURL),
-        ].filter { !FileManager.default.fileExists(atPath: $0.1.path) }
-        try? FileManager.default.createDirectory(at: modelURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let pending = files.filter { !FileManager.default.fileExists(atPath: modelURL.appendingPathComponent($0.path).path) }
         func next(_ i: Int) {
-            guard i < files.count else { DispatchQueue.main.async { completion(nil) }; return }
-            let (source, destination) = files[i]
+            guard i < pending.count else { DispatchQueue.main.async { completion(nil) }; return }
+            let file = pending[i], destination = modelURL.appendingPathComponent(file.path)
+            let source = URL(string: "https://huggingface.co/FermionResearch/Phonon-2-CoreML/resolve/\(revision)/\(file.path)")!
             var observation: NSKeyValueObservation?
             let task = URLSession.shared.downloadTask(with: source) { temp, response, error in
                 observation?.invalidate()
@@ -28,39 +38,54 @@ final class LocalTranscriber {
                 guard let temp = temp, (response as? HTTPURLResponse)?.statusCode == 200 else {
                     DispatchQueue.main.async { completion(NSError(domain: "Sayso", code: 2, userInfo: [NSLocalizedDescriptionKey: "Model download failed."])) }; return
                 }
-                do { try FileManager.default.moveItem(at: temp, to: destination) } catch { DispatchQueue.main.async { completion(error) }; return }
+                do {
+                    guard try sha256(of: temp) == file.sha256 else {
+                        try? FileManager.default.removeItem(at: temp)
+                        throw NSError(domain: "Sayso", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(file.path) failed its checksum; nothing was installed."])
+                    }
+                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: temp, to: destination)
+                } catch { DispatchQueue.main.async { completion(error) }; return }
                 next(i + 1)
             }
             observation = task.progress.observe(\.fractionCompleted) { p, _ in
-                let overall = (Double(i) + p.fractionCompleted) / Double(files.count)
-                DispatchQueue.main.async { progress(overall) }
+                // weight.bin is ~95% of the bytes, so weigh progress by size rather than file count.
+                let done = pending[..<i].reduce(0.0) { $0 + weight($1.path) }, total = pending.reduce(0.0) { $0 + weight($1.path) }
+                DispatchQueue.main.async { progress((done + weight(file.path) * p.fractionCompleted) / total) }
             }
             task.resume()
         }
         next(0)
     }
 
-    /// Loads the model in the background so the first dictation is not delayed.
-    func preload() { queue.async { _ = self.loadContext() } }
+    private static func weight(_ path: String) -> Double { path.hasSuffix("weight.bin") ? 329 : path.hasSuffix("decoder.bin") ? 13 : path.hasSuffix(".mlmodel") ? 2.5 : 0.05 }
 
-    private func loadContext() -> OpaquePointer? {
-        if let context = context { return context }
-        guard LocalTranscriber.modelInstalled else { return nil }
-        // Homebrew's whisper.cpp ships its Metal/CPU backends as plugins; load them before creating a context.
-        ggml_backend_load_all()
-        var params = whisper_context_default_params()
-        params.use_gpu = true
-        context = whisper_init_from_file_with_params(LocalTranscriber.modelURL.path, params)
-        return context
+    private static func sha256(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Frees the model before exit; Metal asserts if a context is still alive at process teardown.
-    func shutdown() { queue.sync { if let ctx = context { whisper_free(ctx); context = nil } } }
+    /// Loads the model in the background so the first dictation is not delayed. The first run on a Mac compiles it for the
+    /// Neural Engine (a minute or two per encoder size); `ready` is called on the main queue once it can transcribe.
+    func preload(ready: (() -> Void)? = nil) {
+        queue.async { let ok = self.loadEngine() != nil; if ok, let ready = ready { DispatchQueue.main.async(execute: ready) } }
+    }
 
-    static let phantoms: Set<String> = ["thank you", "thanks for watching", "thank you for watching", "thank you very much",
-                                        "you", "bye", "thanks", "so", "okay", "oh", "music", "applause", "silence"]
+    private func loadEngine() -> Transcriber? {
+        if let engine = engine { return engine }
+        guard LocalTranscriber.modelInstalled else { return nil }
+        // The 15 s encoder loads now; the 5, 10 and 35 s ones compile in the background, and the 15 s one serves until then.
+        var options = Transcriber.Options(); options.backgroundLoad = true
+        do { engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options) }
+        catch { trace("Phonon-2 load failed: %@", "\(error)") }
+        return engine
+    }
 
-    /// Loudest 30 ms window, as RMS. Whisper invents phrases ("Thank you.") from silence, so near-silent clips are skipped.
+    func shutdown() { queue.sync { engine = nil } }
+
+    /// Loudest 30 ms window, as RMS. Near-silent clips are skipped instead of transcribed.
     static func peakLevel(_ samples: [Float]) -> Float {
         var peak: Float = 0, i = 0
         while i < samples.count {
@@ -79,40 +104,17 @@ final class LocalTranscriber {
         guard peak >= 0.01 else { DispatchQueue.main.async { completion(.success("")) }; return }
         queue.async {
             let result: Result<String, Error>
-            if let ctx = self.loadContext() {
-                var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
-                params.print_progress = false; params.print_realtime = false
-                params.print_special = false; params.print_timestamps = false
-                params.no_context = true; params.suppress_blank = true
-                params.n_threads = Int32(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount - 2)))
-                let code: Int32 = "en".withCString { lang in
-                    "SaySo dictation.".withCString { prompt in
-                        LocalTranscriber.vadURL.path.withCString { vad in
-                            params.language = lang; params.initial_prompt = prompt
-                            // Silero VAD removes non-speech first, so Whisper cannot invent text from silence or cancelled music.
-                            if FileManager.default.fileExists(atPath: LocalTranscriber.vadURL.path) { params.vad = true; params.vad_model_path = vad }
-                            return samples.withUnsafeBufferPointer { whisper_full(ctx, params, $0.baseAddress, Int32($0.count)) }
-                        }
-                    }
-                }
-                if code == 0 {
-                    let text = (0..<whisper_full_n_segments(ctx)).map { String(cString: whisper_full_get_segment_text(ctx, $0)) }.joined()
-                    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    // Whisper invents these from near-silence (e.g. when voice isolation removed the music).
-                    let phantom = LocalTranscriber.phantoms.contains(clean.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)))
-                    result = .success(phantom ? "" : clean)
-                } else {
-                    result = .failure(NSError(domain: "Sayso", code: Int(code), userInfo: [NSLocalizedDescriptionKey: "Local transcription failed (whisper error \(code))."]))
-                }
+            if let engine = self.loadEngine() {
+                result = Result { try engine.transcribe(samples).text.trimmingCharacters(in: .whitespacesAndNewlines) }
             } else {
-                result = .failure(NSError(domain: "Sayso", code: 1, userInfo: [NSLocalizedDescriptionKey: "The local Whisper model could not be loaded."]))
+                result = .failure(NSError(domain: "Sayso", code: 1, userInfo: [NSLocalizedDescriptionKey: "The local Phonon-2 model could not be loaded."]))
             }
             DispatchQueue.main.async { completion(result) }
         }
     }
 }
 
-/// Converts microphone buffers to the 16 kHz mono float audio Whisper expects.
+/// Converts microphone buffers to the 16 kHz mono float audio Phonon-2 expects.
 final class AudioCollector {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private let converter: AVAudioConverter

@@ -13,8 +13,7 @@ cask "sayso" do
   end
 
   depends_on arch: :arm64
-  depends_on formula: "whisper-cpp"
-  depends_on macos: :ventura
+  depends_on macos: ">= :sequoia"
 
   app "Sayso.app"
 
@@ -27,7 +26,8 @@ cask "sayso" do
   ]
 
   caveats <<~EOS
-    SaySo downloads its local Whisper speech model (about 1.6 GB) on first use.
+    SaySo downloads its local Phonon-2 speech model (about 330 MB) on first use,
+    then prepares it for the Neural Engine (a few minutes, once).
     Grant Microphone and Accessibility access when prompted.
     Verify a release download with cosign:
       cosign verify-blob --bundle Sayso-v#{version}.zip.sigstore.json \\

@@ -296,7 +296,7 @@ struct HomePage: View {
                 Image(systemName: "lock.shield").font(.system(size: 22)).foregroundStyle(theme.muted)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Nothing you say is kept").font(.system(size: 15, weight: .semibold))
-                    Text("Audio is transcribed on this Mac by a local Whisper model and is never saved or sent anywhere. SaySo keeps only word counts for the stats above — no transcript history.")
+                    Text("Audio is transcribed on this Mac by Phonon-2 and is never saved or sent anywhere. SaySo keeps only word counts for the stats above — no transcript history.")
                         .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -441,8 +441,8 @@ struct PermissionsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Permissions").font(.system(size: 30, weight: .semibold))
-            row("Microphone", "Needed to hear you. A local Whisper model turns speech into text on this Mac.", model.micGranted, "Enable…", model.onPermissions)
-            row("Local Whisper model", model.modelReady ? "Installed: ggml-large-v3-turbo." : (model.downloadProgress.map { "Downloading… \(Int($0 * 100))%" } ?? "Not downloaded yet. One-time 1.6 GB download from Hugging Face; then everything runs offline."), model.modelReady, model.downloadProgress == nil ? "Download" : "Downloading…", model.onDownloadModel)
+            row("Microphone", "Needed to hear you. Phonon-2 turns speech into text on this Mac.", model.micGranted, "Enable…", model.onPermissions)
+            row("Phonon-2 speech model", model.modelReady ? "Installed: Phonon-2 Core ML (Fermion Research, CC-BY-4.0)." : (model.downloadProgress.map { "Downloading… \(Int($0 * 100))%" } ?? "Not downloaded yet. One-time 330 MB download from Hugging Face; then everything runs offline."), model.modelReady, model.downloadProgress == nil ? "Download" : "Downloading…", model.onDownloadModel)
             row("Accessibility", "Lets SaySo paste for you and notice key gestures like double-tap ⌘. Without it, transcripts are copied and ⌃⌥Space still works.", model.axGranted, "Open Settings…", model.onAccessibility)
             Text("After rebuilding an ad-hoc signed copy, macOS may ask again.").font(.system(size: 12)).foregroundStyle(Theme(scheme).muted)
         }
@@ -474,7 +474,7 @@ struct PrivacyPage: View {
             Text("Privacy").font(.system(size: 30, weight: .semibold))
             VStack(alignment: .leading, spacing: 8) {
                 Text("Local only").font(.system(size: 15, weight: .semibold))
-                Text("Speech is transcribed by whisper.cpp running on this Mac. SaySo never uses Apple Speech or any cloud service.")
+                Text("Speech is transcribed by Phonon-2 on this Mac\u{2019}s Neural Engine. SaySo never uses Apple Speech or any cloud service.")
                     .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
