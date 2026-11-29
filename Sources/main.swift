@@ -1,4 +1,5 @@
 import AppKit
+import PhononCoreML
 import AVFoundation
 import CoreAudio
 import Carbon.HIToolbox
@@ -89,7 +90,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         _ = item("Open SaySo…", action: #selector(openWindow))
         _ = item("Enable microphone…", action: #selector(permissions))
-        if !LocalTranscriber.modelInstalled { _ = item("Download speech model (1.6 GB)…", action: #selector(downloadModel)) }
+        if !LocalTranscriber.modelInstalled { _ = item("Download speech model (330 MB)…", action: #selector(downloadModel)) }
         _ = item("Enable automatic paste…", action: #selector(accessibility))
         isolationItem = item("Isolate my voice (lowers music slightly)", action: #selector(toggleIsolation))
         isolationItem.state = voiceIsolation ? .on : .off
@@ -136,8 +137,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         wireModel()
         installGestureMonitors()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.permissionTick() }
-        setState(LocalTranscriber.modelInstalled ? readyHint : "Local Whisper model missing")
-        transcriber.preload()
+        setState(LocalTranscriber.modelInstalled ? "Preparing Phonon-2… (first run takes a few minutes)" : "Phonon-2 model missing")
+        transcriber.preload { [weak self] in self?.speechModelReady() }
         if let seconds = selfTestSeconds {
             trace("self-test recording for %.0f s", seconds)
             toggle()
@@ -610,7 +611,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     @objc private func downloadModel() {
         guard model.downloadProgress == nil else { return }
         model.downloadProgress = 0
-        setState("Downloading local Whisper model…")
+        setState("Downloading Phonon-2 model…")
         LocalTranscriber.downloadModels(progress: { [weak self] p in
             self?.model.downloadProgress = p
             self?.stateItem.title = "Downloading model… \(Int(p * 100))%"
@@ -618,10 +619,16 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.model.downloadProgress = nil
             self.model.refreshPermissions()
-            if let error = error { self.show("Model download failed", error.localizedDescription); self.setState("Local Whisper model missing"); return }
-            self.transcriber.preload()
-            self.setState(self.readyHint)
+            if let error = error { self.show("Model download failed", error.localizedDescription); self.setState("Phonon-2 model missing"); return }
+            self.setState("Preparing Phonon-2… (first run takes a few minutes)")
+            self.transcriber.preload { [weak self] in self?.speechModelReady() }
         })
+    }
+
+    /// Shows the ready hint once Phonon-2 has loaded, unless a dictation is already under way.
+    private func speechModelReady() {
+        guard !recording && !finishing else { return }
+        setState(readyHint)
     }
 
     /// ⌘W closes the window (SaySo keeps running in the menu bar); ⌘Q quits completely.
@@ -658,6 +665,14 @@ func trace(_ format: String, _ args: CVarArg...) {
     let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Sayso.log")
     if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
     else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+}
+
+// `Sayso --transcribe <audio file>` prints the Phonon-2 transcript, to check the model install without the microphone.
+if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arguments.count > i + 1 {
+    do {
+        let samples = try FileSource(url: URL(fileURLWithPath: CommandLine.arguments[i + 1])).readAll()
+        print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(samples).text); exit(0)
+    } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
 }
 
 if let i = CommandLine.arguments.firstIndex(of: "--render-previews"), CommandLine.arguments.count > i + 1 {

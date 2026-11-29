@@ -21,7 +21,7 @@ jobs:
       - name: Check the tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: git checkout "$GITHUB_SHA"
-      - run: brew install whisper-cpp cosign
+      - run: brew install cosign
       - run: ./scripts/test.sh
 
       - name: Import Developer ID certificate

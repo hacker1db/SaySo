@@ -5,20 +5,11 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "Build this app on macOS 13+ with Xcode Command Line Tools (xcode-select --install)." >&2
   exit 1
 fi
-if ! command -v brew >/dev/null 2>&1; then
-  echo "Homebrew is required to install SaySo's speech engine. Install it from https://brew.sh, then rerun this script." >&2
-  exit 1
-fi
-if ! brew list --versions whisper-cpp >/dev/null 2>&1; then
-  echo "Installing SaySo's local speech engine…"
-  brew install whisper-cpp
-fi
 app="$PWD/build/Sayso.app"
 mkdir -p "$app/Contents/MacOS"
-xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macos13.0" \
-  -framework AppKit -framework AVFoundation -framework CoreAudio -framework Carbon -framework ApplicationServices -framework SwiftUI -framework ServiceManagement \
-  -import-objc-header Sources/Bridging.h -I"$(brew --prefix)/include" -L"$(brew --prefix)/lib" -lwhisper -lggml \
-  Sources/*.swift -o "$app/Contents/MacOS/Sayso"
+# SwiftPM fetches phonon-coreml (pinned in Package.swift / Package.resolved) and links its decoder statically.
+swift build -c release --product Sayso
+cp "$(swift build -c release --show-bin-path)/Sayso" "$app/Contents/MacOS/Sayso"
 cp Info.plist "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources"
 cp Resources/Sayso.icns "$app/Contents/Resources/Sayso.icns"

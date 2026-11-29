@@ -1,0 +1,15 @@
+{
+  "originHash" : "3082ac3daf7e5a7fa0c888ed2338bebcc327d1c55cb34fb2ae4311503ebb1920",
+  "pins" : [
+    {
+      "identity" : "phonon-coreml",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/fermionresearch/phonon-coreml",
+      "state" : {
+        "revision" : "dea234d45abc09fac9f092907400e0ca15e8e67f",
+        "version" : "1.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}
