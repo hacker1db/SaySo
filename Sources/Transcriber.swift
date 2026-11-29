@@ -68,22 +68,55 @@ final class LocalTranscriber {
     }
 
     /// Loads the model in the background so the first dictation is not delayed. The first run on a Mac compiles it for the
-    /// Neural Engine (a minute or two per encoder size); `ready` is called on the main queue once it can transcribe.
-    func preload(ready: (() -> Void)? = nil) {
-        queue.async { let ok = self.loadEngine() != nil; if ok, let ready = ready { DispatchQueue.main.async(execute: ready) } }
+    /// Neural Engine (a minute or two per encoder size). `completion` runs on the main queue: nil once it can transcribe,
+    /// or the reason it cannot (files that failed their checksum are deleted, so the download is offered again).
+    func preload(completion: ((Error?) -> Void)? = nil) {
+        queue.async {
+            let result = Result { try self.loadEngine() }
+            if let completion = completion { DispatchQueue.main.async { completion(result.failure) } }
+        }
     }
 
-    private func loadEngine() -> Transcriber? {
+    /// Verifies every model file against its pinned sha256, then loads it. Runs on `queue` only.
+    private func loadEngine() throws -> Transcriber {
         if let engine = engine { return engine }
-        guard LocalTranscriber.modelInstalled else { return nil }
+        try LocalTranscriber.verifyInstall()
         // The 15 s encoder loads now; the 5, 10 and 35 s ones compile in the background, and the 15 s one serves until then.
         var options = Transcriber.Options(); options.backgroundLoad = true
         do { engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options) }
-        catch { trace("Phonon-2 load failed: %@", "\(error)") }
-        return engine
+        catch {
+            // A damaged compiled cache can make Core ML reject valid files: drop it and compile once more from the verified package.
+            trace("Phonon-2 load failed, rebuilding compiled cache: %@", "\(error)")
+            LocalTranscriber.removeCompiledModels()
+            engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options)
+        }
+        return engine!
     }
 
-    func shutdown() { queue.sync { engine = nil } }
+    /// Hashes every installed file. Mismatches are deleted so `modelInstalled` turns false and the app offers the download again.
+    /// A compiled model beside the package is never one SaySo wrote, so it is removed rather than trusted by path.
+    static func verifyInstall() throws {
+        try? FileManager.default.removeItem(at: modelURL.appendingPathComponent("Phonon-2.mlmodelc"))
+        var bad: [String] = []
+        for file in files {
+            let url = modelURL.appendingPathComponent(file.path)
+            guard FileManager.default.fileExists(atPath: url.path) else { bad.append(file.path); continue }
+            if (try? sha256(of: url)) != file.sha256 { try? FileManager.default.removeItem(at: url); bad.append(file.path) }
+        }
+        guard bad.isEmpty else {
+            removeCompiledModels()
+            throw NSError(domain: "Sayso", code: 4, userInfo: [NSLocalizedDescriptionKey: "The Phonon-2 model is missing or damaged (\(bad.joined(separator: ", "))). Download it again."])
+        }
+    }
+
+    /// Phonon caches its compiled model in ~/Library/Caches/phonon-coreml/; removing it forces a fresh compile.
+    static func removeCompiledModels() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("phonon-coreml"))
+    }
+
+    /// Never blocks quitting: a first-run compile can take minutes, and the process exit frees the model anyway.
+    func shutdown() { queue.async { self.engine = nil } }
 
     /// Loudest 30 ms window, as RMS. Near-silent clips are skipped instead of transcribed.
     static func peakLevel(_ samples: [Float]) -> Float {
@@ -104,11 +137,7 @@ final class LocalTranscriber {
         guard peak >= 0.01 else { DispatchQueue.main.async { completion(.success("")) }; return }
         queue.async {
             let result: Result<String, Error>
-            if let engine = self.loadEngine() {
-                result = Result { try engine.transcribe(samples).text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            } else {
-                result = .failure(NSError(domain: "Sayso", code: 1, userInfo: [NSLocalizedDescriptionKey: "The local Phonon-2 model could not be loaded."]))
-            }
+            result = Result { try self.loadEngine().transcribe(samples).text.trimmingCharacters(in: .whitespacesAndNewlines) }
             DispatchQueue.main.async { completion(result) }
         }
     }
@@ -147,4 +176,8 @@ final class AudioCollector {
     }
 
     func take() -> [Float] { lock.lock(); defer { lock.unlock() }; return samples }
+}
+
+private extension Result {
+    var failure: Failure? { if case .failure(let e) = self { return e }; return nil }
 }
