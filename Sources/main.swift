@@ -90,7 +90,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.title = "SaySo"
+        setMenuBar(.idle)
         menu.autoenablesItems = false
         stateItem = item(readyHint, action: nil)
         stateItem.isEnabled = false
@@ -109,7 +109,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             UserDefaults.standard.set(true, forKey: "loginItemConfigured")
         }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        dockItem = item("Show Dock icon", action: #selector(toggleDock))
+        dockItem = item("Always show Dock icon", action: #selector(toggleDock))
         applyDockPolicy()
         _ = item("Copy last transcript", action: #selector(copyLast))
         if Draft.load() != nil { recoverItem = item("Recover unfinished dictation", action: #selector(recoverDraft)) }
@@ -182,7 +182,12 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func openWindow() { window.show(model) }
+    @objc private func openWindow() {
+        window.onClose = { [weak self] in self?.applyDockPolicy() }
+        window.show(model)
+        applyDockPolicy()
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     private func permissionTick() {
         model.refreshPermissions()
@@ -268,9 +273,29 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         applyDockPolicy()
     }
 
+    /// SaySo lives in the menu bar. The Dock icon (and ⌘-Tab entry) appears only while the SaySo window is open, unless
+    /// "Always show Dock icon" is on; closing the window puts SaySo back to menu-bar only, still running.
     private func applyDockPolicy() {
-        NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+        NSApp.setActivationPolicy(showInDock || window.isVisible ? .regular : .accessory)
         dockItem.state = showInDock ? .on : .off
+    }
+
+    private enum MenuBarState { case idle, recording, transcribing }
+
+    /// The menu-bar item: a waveform icon when idle, a red-dot timer while recording, and an ellipsis while transcribing.
+    private func setMenuBar(_ state: MenuBarState, _ text: String = "") {
+        guard let button = status.button else { return }
+        let symbol: String
+        switch state {
+        case .idle: symbol = "waveform"; button.title = ""
+        case .recording: symbol = "record.circle"; button.title = " " + text
+        case .transcribing: symbol = "ellipsis.circle"; button.title = ""
+        }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "SaySo")
+        image?.isTemplate = true
+        button.image = image
+        button.imagePosition = .imageLeading
+        button.toolTip = "SaySo"
     }
 
     private func item(_ title: String, action: Selector?) -> NSMenuItem {
@@ -526,7 +551,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
             stream?.start()
             recording = true; finishing = false; startedAt = Date()
-            toggleItem.title = "Stop & paste"; status.button?.title = "● Recording"
+            toggleItem.title = "Stop & paste"; setMenuBar(.recording, "0:00")
             setState("Listening · \(model.trigger.stopHint) to finish")
             model.phase = .listening; pill.show(model)
             // Memory stays flat (transcribed audio is dropped), so long sessions are fine. This only stops a dictation left
@@ -546,7 +571,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         recording = false; finishing = true
         timeout?.cancel(); timeout = nil
         teardownEngine()
-        setState("Transcribing on this Mac…"); status.button?.title = "… SaySo"
+        setState("Transcribing on this Mac…"); setMenuBar(.transcribing)
         model.phase = .finishing
         let id = generation
         collector = nil
@@ -570,7 +595,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         stream?.cancel(); stream = nil
         progressTimer?.invalidate(); progressTimer = nil
         starting = false; recording = false; finishing = false
-        toggleItem.title = "Start dictation"; status.button?.title = "SaySo"
+        toggleItem.title = "Start dictation"; setMenuBar(.idle)
         model.phase = .idle; model.level = 0; pill.hide()
     }
 
@@ -638,7 +663,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard recording else { return }
         let elapsed = Int(Date().timeIntervalSince(startedAt))
         let clock = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
-        status.button?.title = "● \(clock)"
+        setMenuBar(.recording, clock)
         let words = wordsCaptured == 0 ? (elapsed < 40 ? "" : " · transcribing as you talk") : " · \(wordsCaptured.formatted()) words captured"
         setState("Listening \(clock)\(words) · \(model.trigger.stopHint) to finish")
     }

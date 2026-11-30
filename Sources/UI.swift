@@ -625,8 +625,15 @@ final class PillController {
 
 // MARK: - Window
 
-final class MainWindowController {
+final class MainWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    /// Called after the window closes (⌘W, the close button, or Close Window), so the app can leave the Dock.
+    var onClose: (() -> Void)?
+    var isVisible: Bool { window?.isVisible ?? false }
+
+    func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.onClose?() }
+    }
 
     func show(_ model: AppModel) {
         model.refreshPermissions()
@@ -641,6 +648,7 @@ final class MainWindowController {
             w.title = "SaySo"
             w.contentView = NSHostingView(rootView: MainView(model: model))
             w.center()
+            w.delegate = self
             window = w
         }
         NSApp.activate(ignoringOtherApps: true)
