@@ -15,10 +15,21 @@ Private dictation for your Mac menu bar. **Double-tap ⌘** anywhere and start t
 
 ```sh
 brew tap hacker1db/sayso https://github.com/hacker1db/SaySo
+brew trust --cask hacker1db/sayso/sayso   # current Homebrew loads third-party casks only once you trust them
 brew install --cask sayso
 ```
 
 You need a Mac with Apple silicon and macOS 15 (Sequoia) or later. The cask installs the signed and notarized app from the latest [GitHub release](https://github.com/hacker1db/SaySo/releases). Update with `brew upgrade --cask sayso`.
+
+If you already installed SaySo by hand (a local build in `/Applications`), add `--force` to the install command so Homebrew replaces it.
+
+**Permissions after switching builds.** macOS links Microphone and Accessibility permissions to the app's signature. If you move from a local build to the Homebrew release, System Settings can show an old SaySo entry that no longer applies, and SaySo reports Accessibility as off. To fix it, clear the old entry:
+
+```sh
+tccutil reset Accessibility dev.hacker1db.personal-dictation
+```
+
+Then click **Open Settings…** in SaySo › Permissions and turn SaySo on. Later Homebrew updates keep the same signature, so you won't have to do this again.
 
 To check a release download, verify its cosign signature:
 
