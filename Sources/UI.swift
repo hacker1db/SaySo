@@ -450,7 +450,7 @@ struct PermissionsPage: View {
             row("Microphone", "Needed to hear you. Phonon-2 turns speech into text on this Mac.", model.micGranted, "Enable…", model.onPermissions)
             row("Phonon-2 speech model", model.modelReady ? "Installed: Phonon-2 Core ML (Fermion Research, CC-BY-4.0)." : (model.downloadProgress.map { "Downloading… \(Int($0 * 100))%" } ?? "Not downloaded yet. One-time 330 MB download from Hugging Face; then everything runs offline."), model.modelReady, model.downloadProgress == nil ? "Download" : "Downloading…", model.onDownloadModel)
             row("Accessibility", "Lets SaySo paste for you and notice key gestures like double-tap ⌘. Without it, transcripts are copied and ⌃⌥Space still works.", model.axGranted, "Open Settings…", model.onAccessibility)
-            Text("After rebuilding an ad-hoc signed copy, macOS may ask again.").font(.system(size: 12)).foregroundStyle(Theme(scheme).muted)
+            Text("macOS keeps these permissions across updates. It asks again only if SaySo\u{2019}s signing identity changes, for example after switching from a local build to the Homebrew release.").font(.system(size: 12)).foregroundStyle(Theme(scheme).muted)
         }
     }
 
