@@ -14,12 +14,12 @@ jobs:
       - run: ./scripts/build.sh
       - run: codesign --verify --strict --deep build/Sayso.app
       - run: build/Sayso.app/Contents/MacOS/Sayso --render-previews build/previews
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sayso-previews
           path: build/previews
       - run: ditto -c -k --keepParent "build/Sayso.app" "build/Sayso.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sayso-macOS
           path: build/Sayso.zip
