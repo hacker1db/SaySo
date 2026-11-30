@@ -340,10 +340,16 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         setState("Permissions ready · \(model.trigger.startHint) to dictate")
     }
 
+    /// Registers SaySo with macOS (so it appears in the Accessibility list) and opens that pane, where the user turns it on.
+    /// No SaySo alert here: a modal on top of macOS's own prompt hid it, and dismissing the alert sent focus back to the
+    /// previous app, so the user never reached the switch. permissionTick() notices the grant within 2 s; no restart needed.
     @objc private func accessibility() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let trusted = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-        if !trusted { show("Enable automatic paste", "Allow SaySo in System Settings → Privacy & Security → Accessibility. Restart the app if macOS asks. Without this permission your transcript is still copied for manual paste.") }
+        guard !AXIsProcessTrustedWithOptions([key: true] as CFDictionary) else { model.refreshPermissions(); return }
+        if let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(pane)
+        }
+        setState("Turn on SaySo in Privacy & Security › Accessibility")
     }
 
     private func installDefaultInputListener() {
