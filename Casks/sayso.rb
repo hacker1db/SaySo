@@ -1,6 +1,6 @@
 cask "sayso" do
-  version "0.2.2"
-  sha256 "866ed5dc72a2e86307c3e14ee39d5019d967c2335ee198d5af160fc58067f6f1"
+  version "0.2.3"
+  sha256 "15b0b3fe575a71f96730b9521cba508318c08fb1ddb9008feedcfe2ead9a1598"
 
   url "https://github.com/hacker1db/SaySo/releases/download/v#{version}/Sayso-v#{version}.zip"
   name "SaySo"
