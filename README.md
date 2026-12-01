@@ -90,25 +90,14 @@ Open **SaySo › Cleanup**:
 
 ### Speech engine (optional Azure AI Foundry)
 
-SaySo transcribes on your Mac by default. **SaySo › Speech engine** can switch to **Azure AI Foundry**, which uses Microsoft's **MAI-Transcribe** models through Azure Speech fast transcription.
+SaySo transcribes on your Mac by default. To use Microsoft's **MAI-Transcribe-2** through your team's Azure AI Foundry resource instead:
 
-1. Sign in with the Azure CLI: `brew install azure-cli`, then `az login`. SaySo uses this login to get Microsoft Entra tokens and stores no keys.
-2. Enter your Foundry or Speech **resource name or URL**, for example `my-resource` or `https://my-resource.cognitiveservices.azure.com`.
-3. Click **Look up models**. SaySo:
-   - finds the resource with Azure Resource Graph, across every subscription your login can see,
-   - checks its type, region and custom subdomain against Microsoft's documented MAI-Transcribe availability,
-   - sends each model a one-second silent clip, to confirm your login can use it.
+1. Run `az login` once in Terminal.
+2. In SaySo, go to **Speech engine**, choose **Azure AI Foundry**, and paste the resource name.
 
-   Microsoft has no API that lists MAI models, so this check is the reliable way to find out. Each model shows **Available** or the reason it isn't, for example a missing role.
-4. Pick a model. **MAI-Transcribe-2** is the default. MAI-Transcribe-1.5 is deprecated on 2026-12-19.
+SaySo checks the resource and picks the model. When it shows **Ready**, you're done. If Azure is unavailable, that part of the dictation is transcribed on your Mac instead.
 
-To work, the resource needs:
-- type **AIServices** (Foundry) or **SpeechServices**,
-- a **custom subdomain**,
-- a region where Microsoft offers MAI-Transcribe: centralindia, centralus, eastus, northeurope, southeastasia, swedencentral, westeurope, westus or westus2,
-- the **Cognitive Services Speech User** role for your account.
-
-While you dictate, each ~30-second chunk goes to `https://<resource>.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe`, so the wait after you stop stays short. If Azure fails for a chunk (not signed in, offline, or throttled after two retries), Phonon-2 transcribes that chunk on your Mac, and the status line says "Azure unavailable, using this Mac". Phonon-2 stays installed and loaded, so it is always there as the fallback.
+**[Full setup guide](docs/foundry-setup.md)**: what SaySo checks, privacy, cost (about $0.10 per audio hour), admin commands to create the resource and grant access, and troubleshooting.
 
 ### Shortcut
 
