@@ -76,6 +76,20 @@ check(TextCleanup.tidy("I like the plan. you know it works.") == "I like the pla
 check(TextCleanup.tidy("Hmm.") == "", "filler-only text becomes empty")
 check(TextCleanup.applyCustomWords("I use say so daily", rules: "say so => SaySo\n# comment") == "I use SaySo daily", "custom words")
 check(TextCleanup.applyCustomWords("essay solutions", rules: "say so => SaySo") == "essay solutions", "custom words match whole words only")
+// Foundry: resource names from URLs, request pieces, response parsing.
+check(FoundryConfig.resourceName(from: "https://Acme-AI.cognitiveservices.azure.com/") == "acme-ai", "resource from cognitiveservices URL")
+check(FoundryConfig.resourceName(from: "acme-ai.services.ai.azure.com") == "acme-ai", "resource from Foundry host")
+check(FoundryConfig.resourceName(from: "https://acme-ai.openai.azure.com/openai/deployments/x") == "acme-ai", "resource from OpenAI URL")
+check(FoundryConfig.resourceName(from: " acme-ai ") == "acme-ai", "bare resource name")
+check(FoundryConfig.resourceName(from: "acme' or 1==1") == nil, "rejects characters outside a subdomain (no query injection)")
+check(FoundryConfig.resourceName(from: "-bad") == nil, "rejects a leading hyphen")
+check(FoundryConfig.transcribeURL(resource: "acme-ai").absoluteString == "https://acme-ai.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15", "transcribe URL")
+let wav = FoundryConfig.wav([0, 0.5, -0.5, 1])
+check(wav.count == 44 + 8 && String(data: wav.prefix(4), encoding: .ascii) == "RIFF", "16-bit mono WAV")
+let def = String(data: FoundryConfig.definition(model: "MAI-Transcribe-2"), encoding: .utf8) ?? ""
+check(def.contains("\"model\":\"MAI-Transcribe-2\"") && def.contains("\"enabled\":true") && def.contains("\"locales\":[\"en\"]"), "definition JSON: \(def)")
+check(FoundryConfig.transcript(fromResponse: Data("{\"durationMilliseconds\":900,\"combinedPhrases\":[{\"text\":\"Hello there.\"}],\"phrases\":[]}".utf8)) == "Hello there.", "combinedPhrases text")
+check(FoundryConfig.errorReason(status: 403, body: Data()).contains("Speech User"), "403 explains the role")
 print("ShortcutTests: all checks passed")
 
 check(DictationStatistics.savedSeconds(words: 0, seconds: 0) == 0, "empty stats")

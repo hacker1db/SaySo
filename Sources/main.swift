@@ -43,6 +43,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var collector: AudioCollector?
     private var stream: DictationStream?
     private var progressTimer: Timer?
+    private var foundryNote = ""
     private var recoverItem: NSMenuItem?
     private var wordsCaptured = 0
     static let maxSessionSeconds: Double = 7_200
@@ -179,6 +180,17 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.gesture = TapGesture()
             if self.speechReady && !self.starting && !self.recording && !self.finishing { self.setState(self.readyHint) }
+        }
+    }
+
+    /// The engine for a new dictation: Phonon-2, or Azure AI Foundry when chosen and configured. Foundry falls back to
+    /// Phonon-2 per chunk, so the local model stays loaded either way.
+    private func activeEngine() -> SpeechEngine {
+        guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else { return transcriber }
+        return FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber) { [weak self] reason in
+            guard let self = self else { return }
+            trace("foundry fallback: %@", reason)
+            if self.recording { self.foundryNote = " · Azure unavailable, using this Mac" }
         }
     }
 
@@ -552,8 +564,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             engineQueue = queue
             tapInstalled = true
             collector = buffer
-            stream?.cancel(); stream = DictationStream(transcriber: transcriber, collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
-            wordsCaptured = 0
+            stream?.cancel(); stream = DictationStream(transcriber: activeEngine(), collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
+            wordsCaptured = 0; foundryNote = ""
             stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
             stream?.start()
             recording = true; finishing = false; startedAt = Date()
@@ -671,7 +683,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let clock = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
         setMenuBar(.recording, clock)
         let words = wordsCaptured == 0 ? (elapsed < 40 ? "" : " · transcribing as you talk") : " · \(wordsCaptured.formatted()) words captured"
-        setState("Listening \(clock)\(words) · \(model.trigger.stopHint) to finish")
+        setState("Listening \(clock)\(words)\(foundryNote) · \(model.trigger.stopHint) to finish")
     }
 
     @objc private func recoverDraft() {
@@ -772,6 +784,15 @@ func trace(_ format: String, _ args: CVarArg...) {
     let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Sayso.log")
     if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
     else { try? line.write(to: url, atomically: true, encoding: .utf8) }
+}
+
+// `Sayso --foundry-lookup <resource name or URL>` runs the same lookup as Speech engine › Look up models and prints the result.
+if let i = CommandLine.arguments.firstIndex(of: "--foundry-lookup"), CommandLine.arguments.count > i + 1 {
+    let r = FoundryDiscovery.run(CommandLine.arguments[i + 1])
+    if let res = r.resource { print("resource: \(res.name) · \(res.kind) · \(res.location) · subdomain \(res.subdomain.isEmpty ? "(none)" : res.subdomain)") }
+    for m in r.models { print("\(m.available ? "available " : "unavailable") \(m.name) (\(m.note)): \(m.detail)") }
+    if let p = r.problem { print("problem: \(p)") }
+    exit(r.models.contains { $0.available } ? 0 : 1)
 }
 
 // `Sayso --stream-test <audio file> [speed]` replays a file into the live dictation path at `speed`× real time (default 1),
