@@ -14,7 +14,8 @@ enum ModelCache {
     static var compiledURL: URL { LocalTranscriber.modelURL.appendingPathComponent("Phonon-2.mlmodelc", isDirectory: true) }
     static var signatureURL: URL { LocalTranscriber.modelURL.appendingPathComponent("Phonon-2.mlmodelc.hmac") }
     static var packageURL: URL { LocalTranscriber.modelURL.appendingPathComponent("Phonon-2.mlpackage", isDirectory: true) }
-    private static let keyService = "dev.hacker1db.sayso.model-cache", keyAccount = "hmac-key"
+    private static var keyService: String { AppInfo.keychainService }
+    private static let keyAccount = "hmac-key"
 
     /// Makes sure a compiled model with a valid signature exists, compiling and signing it when needed. Call after `verifyInstall()`.
     static func ensureSigned(progress: ((String) -> Void)? = nil) throws {

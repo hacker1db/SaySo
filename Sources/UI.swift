@@ -38,7 +38,7 @@ final class AppModel: ObservableObject {
     init(persist: Bool = true) {
         let d = UserDefaults.standard
         self.persist = persist
-        trigger = persist ? (ShortcutTrigger(rawValue: d.string(forKey: "trigger") ?? "") ?? .eitherCommand) : .eitherCommand
+        trigger = persist ? (ShortcutTrigger(rawValue: d.string(forKey: "trigger") ?? "") ?? AppInfo.defaultTrigger) : AppInfo.defaultTrigger
         cleanupMode = persist ? (CleanupMode(rawValue: d.string(forKey: "cleanupMode") ?? "") ?? .tidy) : .tidy
         customWords = persist ? (d.string(forKey: "customWords") ?? "say so => SaySo") : "say so => SaySo"
         totalWords = persist ? d.integer(forKey: "statWords") : 0
@@ -221,9 +221,15 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "mic.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ember).frame(width: 22, height: 20)
-                Text("SaySo").font(.system(size: 22, weight: .semibold, design: .serif))
+                Text(AppInfo.name).font(.system(size: 22, weight: .semibold, design: .serif))
             }
-            .padding(.horizontal, 12).padding(.top, 40).padding(.bottom, 22)
+            .padding(.horizontal, 12).padding(.top, 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppInfo.version).font(.system(size: 11, design: .monospaced))
+                if let source = AppInfo.source { Text(source).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle) }
+            }
+            .foregroundStyle(theme.muted).textSelection(.enabled)
+            .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 22)
 
             ForEach(Page.allCases) { p in
                 Button { page = p } label: {
@@ -254,7 +260,7 @@ struct MainView: View {
             .buttonStyle(.plain).foregroundStyle(theme.muted).padding(.horizontal, 12).padding(.top, 8)
             .help("SaySo stays in the menu bar and the shortcut keeps working")
             Button { model.onQuit() } label: {
-                Label("Quit SaySo", systemImage: "power").font(.system(size: 13))
+                Label("Quit \(AppInfo.name)", systemImage: "power").font(.system(size: 13))
             }
             .buttonStyle(.plain).foregroundStyle(theme.muted).padding(.horizontal, 12).padding(.vertical, 8)
             .help("Stop SaySo completely; the shortcut stops working until you reopen it")
@@ -430,12 +436,12 @@ struct ShortcutPage: View {
                     .font(.system(size: 13)).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
             }
             if model.trigger.isModifierGesture && !model.axGranted {
-                Label("Key gestures need Accessibility access (the same permission as auto-paste). Until it is granted, ⌃⌥Space still works.",
+                Label("Key gestures need Accessibility access (the same permission as auto-paste). Until it is granted, \(ShortcutTrigger.backupLabel) still works.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13)).foregroundStyle(Theme.warn)
                 Button("Grant Accessibility…") { model.onAccessibility() }.buttonStyle(SoftButton())
             }
-            Text("⌃⌥Space always works as a backup.").font(.system(size: 12)).foregroundStyle(theme.muted)
+            Text("\(ShortcutTrigger.backupLabel) always works as a backup.").font(.system(size: 12)).foregroundStyle(theme.muted)
         }
     }
 }
@@ -449,7 +455,7 @@ struct PermissionsPage: View {
             Text("Permissions").font(.system(size: 30, weight: .semibold))
             row("Microphone", "Needed to hear you. Phonon-2 turns speech into text on this Mac.", model.micGranted, "Enable…", model.onPermissions)
             row("Phonon-2 speech model", model.modelReady ? "Installed: Phonon-2 Core ML (Fermion Research, CC-BY-4.0)." : (model.downloadProgress.map { "Downloading… \(Int($0 * 100))%" } ?? "Not downloaded yet. One-time 330 MB download from Hugging Face; then everything runs offline."), model.modelReady, model.downloadProgress == nil ? "Download" : "Downloading…", model.onDownloadModel)
-            row("Accessibility", "Lets SaySo paste for you and notice key gestures like double-tap ⌘. Without it, transcripts are copied and ⌃⌥Space still works.", model.axGranted, "Open Settings…", model.onAccessibility)
+            row("Accessibility", "Lets SaySo paste for you and notice key gestures like double-tap ⌘. Without it, transcripts are copied and \(ShortcutTrigger.backupLabel) still works.", model.axGranted, "Open Settings…", model.onAccessibility)
             Text("macOS keeps these permissions across updates. It asks again only if SaySo\u{2019}s signing identity changes, for example after switching from a local build to the Homebrew release.").font(.system(size: 12)).foregroundStyle(Theme(scheme).muted)
         }
     }
@@ -645,7 +651,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
-            w.title = "SaySo"
+            w.title = AppInfo.name
             w.contentView = NSHostingView(rootView: MainView(model: model))
             w.center()
             w.delegate = self

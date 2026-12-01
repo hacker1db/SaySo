@@ -92,6 +92,10 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         setMenuBar(.idle)
         menu.autoenablesItems = false
+        // Which build this is, so testers always know: "SaySo 0.2.4", or "SaySo Nightly 0.2.3-nightly.…" plus branch @ commit.
+        let versionItem = item(AppInfo.title, action: nil); versionItem.isEnabled = false
+        if let source = AppInfo.source { let s = item("Built from \(source)", action: nil); s.isEnabled = false }
+        menu.addItem(.separator())
         stateItem = item(readyHint, action: nil)
         stateItem.isEnabled = false
         toggleItem = item("Start dictation", action: #selector(toggle))
@@ -115,7 +119,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         if Draft.load() != nil { recoverItem = item("Recover unfinished dictation", action: #selector(recoverDraft)) }
         _ = item("Show last transcript…", action: #selector(showLast))
         menu.addItem(.separator())
-        let quitItem = item("Quit SaySo completely", action: #selector(quit))
+        let quitItem = item("Quit \(AppInfo.name) completely", action: #selector(quit))
         quitItem.keyEquivalent = "q"
         status.menu = menu
         previousApp = NSWorkspace.shared.frontmostApplication
@@ -287,15 +291,15 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard let button = status.button else { return }
         let symbol: String
         switch state {
-        case .idle: symbol = "waveform"; button.title = ""
+        case .idle: symbol = "waveform"; button.title = AppInfo.isNightly ? " N" : ""
         case .recording: symbol = "record.circle"; button.title = " " + text
         case .transcribing: symbol = "ellipsis.circle"; button.title = ""
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "SaySo")
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: AppInfo.name)
         image?.isTemplate = true
         button.image = image
         button.imagePosition = .imageLeading
-        button.toolTip = "SaySo"
+        button.toolTip = AppInfo.title
     }
 
     private func item(_ title: String, action: Selector?) -> NSMenuItem {
@@ -313,7 +317,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             return noErr
         }, 1, &event, context, &handler)
         let id = EventHotKeyID(signature: OSType(0x50444943), id: 1)
-        let registered = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKey)
+        let registered = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey | (AppInfo.backupUsesShift ? shiftKey : 0)), id, GetApplicationEventTarget(), 0, &hotKey)
         if installed != noErr || registered != noErr { setState("Shortcut unavailable — use menu to dictate") }
     }
 
@@ -740,10 +744,10 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     /// ⌘W closes the window (SaySo keeps running in the menu bar); ⌘Q quits completely.
     private func installMainMenu() {
-        let main = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu(title: "SaySo")
+        let main = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu(title: AppInfo.name)
         appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         appMenu.addItem(.separator())
-        let quitItem = appMenu.addItem(withTitle: "Quit SaySo", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = appMenu.addItem(withTitle: "Quit \(AppInfo.name)", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         appItem.submenu = appMenu; main.addItem(appItem)
         NSApp.mainMenu = main
@@ -769,7 +773,7 @@ func trace(_ format: String, _ args: CVarArg...) {
     traceLock.lock()
     defer { traceLock.unlock() }
     FileHandle.standardError.write(data)
-    let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Sayso.log")
+    let url = AppInfo.logURL
     if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
     else { try? line.write(to: url, atomically: true, encoding: .utf8) }
 }
@@ -822,6 +826,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arg
         print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(url: url).text); exit(0)
     } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
 }
+
+if AppInfo.backupUsesShift { ShortcutTrigger.backupLabel = "⌃⌥⇧Space"; ShortcutTrigger.backupTitle = "Control–Option–Shift–Space" }
 
 if let i = CommandLine.arguments.firstIndex(of: "--render-previews"), CommandLine.arguments.count > i + 1 {
     exit(MainActor.assumeIsolated { PreviewRenderer.run(to: CommandLine.arguments[i + 1]) })
