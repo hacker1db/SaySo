@@ -119,6 +119,28 @@ Open **SaySo › Cleanup**:
 
 **Custom words** have one rule per line in the form `heard => wanted`, for example `say so => SaySo` or `cube control => kubectl`. The rules match whole words and ignore case. They apply in every mode.
 
+### Speech engine (optional Azure AI Foundry)
+
+SaySo transcribes on your Mac by default. **SaySo › Speech engine** can switch to **Azure AI Foundry**, which uses Microsoft's **MAI-Transcribe** models through Azure Speech fast transcription.
+
+1. Sign in with the Azure CLI: `brew install azure-cli`, then `az login`. SaySo uses this login to get Microsoft Entra tokens and stores no keys.
+2. Enter your Foundry or Speech **resource name or URL**, for example `my-resource` or `https://my-resource.cognitiveservices.azure.com`.
+3. Click **Look up models**. SaySo:
+   - finds the resource with Azure Resource Graph, across every subscription your login can see,
+   - checks its type, region and custom subdomain against Microsoft's documented MAI-Transcribe availability,
+   - sends each model a one-second silent clip, to confirm your login can use it.
+
+   Microsoft has no API that lists MAI models, so this check is the reliable way to find out. Each model shows **Available** or the reason it isn't, for example a missing role.
+4. Pick a model. **MAI-Transcribe-2** is the default. MAI-Transcribe-1.5 is deprecated on 2026-12-19.
+
+To work, the resource needs:
+- type **AIServices** (Foundry) or **SpeechServices**,
+- a **custom subdomain**,
+- a region where Microsoft offers MAI-Transcribe: centralindia, centralus, eastus, northeurope, southeastasia, swedencentral, westeurope, westus or westus2,
+- the **Cognitive Services Speech User** role for your account.
+
+While you dictate, each ~30-second chunk goes to `https://<resource>.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe`, so the wait after you stop stays short. If Azure fails for a chunk (not signed in, offline, or throttled after two retries), Phonon-2 transcribes that chunk on your Mac, and the status line says "Azure unavailable, using this Mac". Phonon-2 stays installed and loaded, so it is always there as the fallback.
+
 ### Shortcut
 
 Choose the key in **SaySo › Shortcut**: Command (either side, default), Right ⌘, Left ⌘, Right ⌥, fn/Globe, or Control–Option–Space only.
@@ -146,9 +168,10 @@ In the 31-minute test, Tidy removed all 38 "um"s. The unfinished-dictation file 
 
 ## Privacy and security
 
-**What leaves your Mac:** nothing, except the model download you confirm.
+**What leaves your Mac:** nothing, except the model download you confirm. If you choose the **Azure AI Foundry** engine, your dictation audio also goes to *your* Azure resource (see [Speech engine](#speech-engine-optional-azure-ai-foundry)).
 - The download session only allows `https://huggingface.co` and its CDN (`*.hf.co`). It refuses other hosts, including in redirects. It keeps no cookies and no cache.
-- `scripts/check-network.sh` runs in CI. It fails the build if any other source file uses a networking API.
+- The Foundry engine has its own session, `AzureGate`. It only allows `https://management.azure.com` (resource lookup) and `https://*.cognitiveservices.azure.com` (transcription), and SaySo uses it only while that engine is selected.
+- `scripts/check-network.sh` runs in CI. It fails the build if any source file other than these two gates uses a networking API.
 - Recognition, cleanup and Clarify all run on your Mac.
 
 **Model integrity.** SaySo pins the model to one Hugging Face commit and checks each file against a SHA-256 hash.
@@ -190,6 +213,7 @@ The app binary also runs some checks from a terminal. Replace `$APP` with `/Appl
 | `$APP --stream-test <audio> [speed] [off\|tidy\|clarify]` | Plays a file into the live dictation path at `speed`× real time. Prints progress, the wait after stopping, and the transcript. |
 | `$APP --self-test <seconds>` | Records from the microphone for that many seconds through the full app path. |
 | `$APP --render-previews <dir>` | Renders the window and pill to PNG files. |
+| `$APP --foundry-lookup <resource>` | Runs **Look up models** for a Foundry resource and prints the result. |
 
 Logs are in `~/Library/Logs/Sayso.log`.
 

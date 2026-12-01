@@ -18,6 +18,9 @@ final class AppModel: ObservableObject {
     @Published var trigger: ShortcutTrigger { didSet { save(trigger.rawValue, "trigger") } }
     @Published var cleanupMode: CleanupMode { didSet { save(cleanupMode.rawValue, "cleanupMode") } }
     @Published var customWords: String { didSet { save(customWords, "customWords") } }
+    @Published var speechEngine: SpeechEngineChoice { didSet { save(speechEngine.rawValue, "speechEngine") } }
+    @Published var foundryResource: String { didSet { save(foundryResource, "foundryResource") } }
+    @Published var foundryModel: String { didSet { save(foundryModel, "foundryModel") } }
     @Published private(set) var totalWords: Int
     @Published private(set) var totalSeconds: Double
     @Published private(set) var streak: Int
@@ -41,6 +44,9 @@ final class AppModel: ObservableObject {
         trigger = persist ? (ShortcutTrigger(rawValue: d.string(forKey: "trigger") ?? "") ?? AppInfo.defaultTrigger) : AppInfo.defaultTrigger
         cleanupMode = persist ? (CleanupMode(rawValue: d.string(forKey: "cleanupMode") ?? "") ?? .tidy) : .tidy
         customWords = persist ? (d.string(forKey: "customWords") ?? "say so => SaySo") : "say so => SaySo"
+        speechEngine = persist ? (SpeechEngineChoice(rawValue: d.string(forKey: "speechEngine") ?? "") ?? .local) : .local
+        foundryResource = persist ? (d.string(forKey: "foundryResource") ?? "") : ""
+        foundryModel = persist ? (d.string(forKey: "foundryModel") ?? FoundryConfig.defaultModel) : FoundryConfig.defaultModel
         totalWords = persist ? d.integer(forKey: "statWords") : 0
         totalSeconds = persist ? d.double(forKey: "statSeconds") : 0
         streak = persist ? d.integer(forKey: "statStreak") : 0
@@ -159,14 +165,15 @@ struct SoftButton: ButtonStyle {
 // MARK: - Main window
 
 enum Page: String, CaseIterable, Identifiable {
-    case home, statistics, shortcut, cleanup, permissions, privacy
+    case home, statistics, shortcut, engine, cleanup, permissions, privacy
     var id: String { rawValue }
-    var title: String { ["Home", "Statistics", "Shortcut", "Cleanup", "Permissions", "Privacy"][Page.allCases.firstIndex(of: self)!] }
+    var title: String { ["Home", "Statistics", "Shortcut", "Speech engine", "Cleanup", "Permissions", "Privacy"][Page.allCases.firstIndex(of: self)!] }
     var icon: String {
         switch self {
         case .home: return "house"
         case .statistics: return "chart.bar"
         case .shortcut: return "command"
+        case .engine: return "cpu"
         case .cleanup: return "wand.and.stars"
         case .permissions: return "checkmark.shield"
         case .privacy: return "lock"
@@ -209,6 +216,7 @@ struct MainView: View {
             case .statistics: StatisticsPage(model: model)
             case .shortcut: ShortcutPage(model: model)
             case .permissions: PermissionsPage(model: model)
+            case .engine: EnginePage(model: model)
             case .cleanup: CleanupPage(model: model)
             case .privacy: PrivacyPage(model: model)
             }
@@ -473,6 +481,79 @@ struct PermissionsPage: View {
         }
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 16).fill(Theme(scheme).card))
+    }
+}
+
+struct EnginePage: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    @State private var looking = false
+    @State private var report: FoundryDiscovery.Report?
+
+    var body: some View {
+        let theme = Theme(scheme)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Speech engine").font(.system(size: 30, weight: .semibold))
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("", selection: $model.speechEngine) {
+                    ForEach(SpeechEngineChoice.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                Text(model.speechEngine == .local
+                     ? "Phonon-2 runs on this Mac\u{2019}s Neural Engine. Audio never leaves the Mac."
+                     : "Each chunk of audio is sent to your Azure resource and transcribed by MAI-Transcribe. If Azure fails for a chunk (not signed in, offline, throttled), that chunk is transcribed on this Mac instead.")
+                    .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
+            if model.speechEngine == .foundry {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Azure AI Foundry resource").font(.system(size: 15, weight: .semibold))
+                    Text("The resource name or its URL, for example https://my-resource.cognitiveservices.azure.com. SaySo signs in with your Azure CLI login (`az login`); no keys are stored.")
+                        .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        TextField("my-resource or https://my-resource.cognitiveservices.azure.com", text: $model.foundryResource)
+                            .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced))
+                        Button(looking ? "Looking up…" : "Look up models") {
+                            looking = true; report = nil
+                            FoundryDiscovery.lookUp(model.foundryResource) { r in
+                                report = r; looking = false
+                                if let first = r.models.first(where: { $0.available }), !r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
+                                    model.foundryModel = first.name
+                                }
+                            }
+                        }
+                        .buttonStyle(SoftButton()).disabled(looking || model.foundryResource.isEmpty)
+                    }
+                    if let r = report {
+                        if let res = r.resource {
+                            Text("Found \(res.name) · \(res.kind) · \(res.location)").font(.system(size: 12)).foregroundStyle(theme.muted)
+                        }
+                        ForEach(r.models) { m in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: m.available ? "checkmark.circle.fill" : "xmark.circle")
+                                    .foregroundStyle(m.available ? Theme.ok : Theme.warn)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(m.name) (\(m.note))").font(.system(size: 13, weight: .medium))
+                                    Text(m.detail).font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        if let problem = r.problem {
+                            Label(problem, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Theme.warn)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Picker("Model", selection: $model.foundryModel) {
+                        ForEach(FoundryConfig.models, id: \.name) { m in
+                            let ok = report?.models.first(where: { $0.name == m.name })?.available
+                            Text(ok == false ? "\(m.name) (not available)" : m.name).tag(m.name)
+                        }
+                    }
+                    .frame(maxWidth: 360)
+                }
+                .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
+            }
+        }
     }
 }
 
