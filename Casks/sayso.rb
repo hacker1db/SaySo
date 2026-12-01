@@ -14,6 +14,7 @@ cask "sayso" do
 
   depends_on arch: :arm64
   depends_on macos: :sequoia
+  conflicts_with cask: "sayso@nightly"
 
   app "Sayso.app"
 

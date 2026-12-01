@@ -1,0 +1,108 @@
+name: Nightly
+# Builds, signs with Developer ID, notarizes and publishes a test build as the `nightly` prerelease, which the
+# `sayso@nightly` Homebrew cask installs. Runs every night from main, skipped when main has not changed since the
+# last nightly. Run it by hand to test any branch before it merges:
+#   gh workflow run nightly.yml -R hacker1db/SaySo -f ref=feat/foundry-speech-engine
+on:
+  schedule:
+    - cron: "0 9 * * *"   # 09:00 UTC, about 1-2 am US Pacific
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build
+        required: true
+        default: main
+permissions:
+  contents: write   # create/update the nightly prerelease
+  id-token: write   # cosign keyless signing via GitHub OIDC
+concurrency: nightly
+jobs:
+  nightly:
+    runs-on: macos-15
+    env:
+      REF: ${{ inputs.ref || 'main' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          fetch-depth: 0
+
+      - name: Skip if this commit is already the nightly
+        id: skip
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "schedule" ]] && gh release view nightly --json body -q .body 2>/dev/null | grep -q "$sha"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nightly already built from $sha"
+          fi
+
+      - name: Version
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          base="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0)"
+          echo "VERSION=${base#v}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - if: steps.skip.outputs.skip != 'true'
+        run: brew install cosign
+      - if: steps.skip.outputs.skip != 'true'
+        run: ./scripts/test.sh
+
+      - name: Import Developer ID certificate
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/nightly.keychain-db"
+          pass="$(uuidgen)"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+          test -n "$identity"
+          echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Build and sign
+        if: steps.skip.outputs.skip != 'true'
+        run: SAYSO_VERSION="$VERSION" SAYSO_BUILD="$GITHUB_RUN_NUMBER" ./scripts/build.sh
+
+      - name: Notarize and staple
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent build/Sayso.app build/notarize.zip
+          xcrun notarytool submit build/notarize.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple build/Sayso.app
+          spctl --assess --type execute --verbose build/Sayso.app
+          ditto -c -k --keepParent build/Sayso.app build/Sayso-nightly.zip
+          shasum -a 256 build/Sayso-nightly.zip | tee build/Sayso-nightly.zip.sha256
+
+      - name: Sign zip with cosign (keyless)
+        if: steps.skip.outputs.skip != 'true'
+        run: cosign sign-blob --yes --bundle build/Sayso-nightly.zip.sigstore.json build/Sayso-nightly.zip
+
+      - name: Publish the nightly prerelease
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          sha="${{ steps.skip.outputs.sha }}"
+          notes="Test build, not a release. Version ${VERSION}, built from \`${REF}\` at ${sha} (run ${GITHUB_RUN_ID}).
+          Install: \`brew install --cask hacker1db/sayso/sayso@nightly\`. Update: \`brew reinstall --cask sayso@nightly\`."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --prerelease --title "SaySo nightly (${REF})" --notes "$notes"
+          else
+            gh release create nightly --prerelease --target "$sha" --title "SaySo nightly (${REF})" --notes "$notes"
+          fi
+          gh release upload nightly --clobber build/Sayso-nightly.zip build/Sayso-nightly.zip.sha256 build/Sayso-nightly.zip.sigstore.json
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/nightly.keychain-db" || true
