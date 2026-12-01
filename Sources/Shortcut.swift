@@ -7,6 +7,9 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The classic backup shortcut. A nightly build adds Shift (⌃⌥⇧Space) so it never answers the stable app's ⌃⌥Space.
+    static var backupLabel = "⌃⌥Space", backupTitle = "Control–Option–Space"
+
     var title: String {
         switch self {
         case .eitherCommand: return "Command"
@@ -14,7 +17,7 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
         case .leftCommand: return "Left Command"
         case .rightOption: return "Right Option"
         case .fn: return "fn / Globe"
-        case .controlOptionSpace: return "Control–Option–Space"
+        case .controlOptionSpace: return Self.backupTitle
         }
     }
 
@@ -26,7 +29,7 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
         case .leftCommand: return "left ⌘"
         case .rightOption: return "right ⌥"
         case .fn: return "fn"
-        case .controlOptionSpace: return "⌃⌥Space"
+        case .controlOptionSpace: return Self.backupLabel
         }
     }
 

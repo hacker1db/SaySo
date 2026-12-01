@@ -48,14 +48,27 @@ gh workflow run nightly.yml -R hacker1db/SaySo -f ref=feat/foundry-speech-engine
 gh run watch -R hacker1db/SaySo "$(gh run list -R hacker1db/SaySo --workflow nightly.yml --limit 1 --json databaseId -q '.[0].databaseId')"
 ```
 
-Install it in place of the stable app. It's the same app with the same settings, so the two casks conflict:
+Install it **next to** the stable app. It's a separate app, **SaySo Nightly**, with its own settings, model download, macOS permissions and log:
 
 ```sh
 brew trust --cask hacker1db/sayso/sayso@nightly
-brew uninstall --cask sayso 2>/dev/null; brew install --cask hacker1db/sayso/sayso@nightly
+brew install --cask hacker1db/sayso/sayso@nightly
 ```
 
-Update with `brew reinstall --cask sayso@nightly`. The [nightly release notes](https://github.com/hacker1db/SaySo/releases/tag/nightly) say which branch and commit the build came from. To go back to stable, run `brew uninstall --cask sayso@nightly && brew install --cask sayso`.
+| | SaySo (stable) | SaySo Nightly |
+|---|---|---|
+| App | `/Applications/Sayso.app` | `/Applications/SaySo Nightly.app` |
+| Bundle ID | `dev.hacker1db.personal-dictation` | `dev.hacker1db.personal-dictation.nightly` |
+| Menu bar | waveform | waveform **N** |
+| Default shortcut | double-tap ⌘, backup ⌃⌥Space | double-tap right ⌥, backup ⌃⌥⇧Space |
+| Data and log | `~/Library/Application Support/Sayso`, `~/Library/Logs/Sayso.log` | `…/Sayso Nightly`, `~/Library/Logs/Sayso Nightly.log` |
+
+Both apps show their version at the top of the menu and under the name in the window. Nightly also shows the branch and commit it was built from, for example `SaySo Nightly 0.2.3-nightly.20261201.7` and `Built from feat/foundry-speech-engine @ d341233`.
+
+- Update it with `brew reinstall --cask sayso@nightly`.
+- Remove it with `brew uninstall --cask sayso@nightly`. Add `--zap` to delete its data too.
+- The [nightly release notes](https://github.com/hacker1db/SaySo/releases/tag/nightly) also say which branch and commit it came from.
+- If you change the Nightly shortcut, avoid the stable app's keys. Otherwise one key press starts both apps.
 
 ### From source
 

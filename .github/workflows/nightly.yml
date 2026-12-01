@@ -70,7 +70,7 @@ jobs:
 
       - name: Build and sign
         if: steps.skip.outputs.skip != 'true'
-        run: SAYSO_VERSION="$VERSION" SAYSO_BUILD="$GITHUB_RUN_NUMBER" ./scripts/build.sh
+        run: SAYSO_CHANNEL=nightly SAYSO_REF="$REF" SAYSO_COMMIT="${{ steps.skip.outputs.sha }}" SAYSO_VERSION="$VERSION" SAYSO_BUILD="$GITHUB_RUN_NUMBER" ./scripts/build.sh
 
       - name: Notarize and staple
         if: steps.skip.outputs.skip != 'true'
@@ -79,12 +79,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          ditto -c -k --keepParent build/Sayso.app build/notarize.zip
+          app="build/SaySo Nightly.app"
+          ditto -c -k --keepParent "$app" build/notarize.zip
           xcrun notarytool submit build/notarize.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
-          xcrun stapler staple build/Sayso.app
-          spctl --assess --type execute --verbose build/Sayso.app
-          ditto -c -k --keepParent build/Sayso.app build/Sayso-nightly.zip
-          shasum -a 256 build/Sayso-nightly.zip | tee build/Sayso-nightly.zip.sha256
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose "$app"
+          ditto -c -k --keepParent "$app" build/Sayso-nightly.zip
+          (cd build && shasum -a 256 Sayso-nightly.zip | tee Sayso-nightly.zip.sha256)
 
       - name: Sign zip with cosign (keyless)
         if: steps.skip.outputs.skip != 'true'

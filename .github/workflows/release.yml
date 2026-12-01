@@ -44,7 +44,7 @@ jobs:
           echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Build and sign
-        run: SAYSO_VERSION="${VERSION#v}" SAYSO_BUILD="$GITHUB_RUN_NUMBER" ./scripts/build.sh
+        run: SAYSO_REF="$VERSION" SAYSO_COMMIT="$GITHUB_SHA" SAYSO_VERSION="${VERSION#v}" SAYSO_BUILD="$GITHUB_RUN_NUMBER" ./scripts/build.sh
 
       - name: Notarize and staple
         env:
@@ -57,7 +57,7 @@ jobs:
           xcrun stapler staple build/Sayso.app
           spctl --assess --type execute --verbose build/Sayso.app
           ditto -c -k --keepParent build/Sayso.app "build/Sayso-${VERSION}.zip"
-          shasum -a 256 "build/Sayso-${VERSION}.zip" | tee "build/Sayso-${VERSION}.zip.sha256"
+          (cd build && shasum -a 256 "Sayso-${VERSION}.zip" | tee "Sayso-${VERSION}.zip.sha256")
 
       - name: Sign release zip with cosign (keyless)
         run: cosign sign-blob --yes --bundle "build/Sayso-${VERSION}.zip.sigstore.json" "build/Sayso-${VERSION}.zip"

@@ -9,24 +9,24 @@ cask "sayso@nightly" do
 
   depends_on arch: :arm64
   depends_on macos: :sequoia
-  conflicts_with cask: "sayso"
 
-  app "Sayso.app"
+  app "SaySo Nightly.app"
 
-  uninstall quit: "dev.hacker1db.personal-dictation"
+  uninstall quit: "dev.hacker1db.personal-dictation.nightly"
 
   zap trash: [
-    "~/Library/Application Support/Sayso",
-    "~/Library/Logs/Sayso.log",
-    "~/Library/Preferences/dev.hacker1db.personal-dictation.plist",
+    "~/Library/Application Support/Sayso Nightly",
+    "~/Library/Logs/Sayso Nightly.log",
+    "~/Library/Preferences/dev.hacker1db.personal-dictation.nightly.plist",
   ]
 
   caveats <<~EOS
-    This is a test build from the `nightly` prerelease, not a release. It replaces the stable
-    `sayso` cask (same app and settings). Update it with:
+    This is a test build from the `nightly` prerelease, not a release. It installs as
+    "SaySo Nightly" and runs side by side with the stable `sayso` cask: separate settings,
+    model, permissions and log. Its shortcut is double-tap right ⌥ (backup ⌃⌥⇧Space), so
+    it never answers the stable app's keys. It downloads its own copy of the model on first use.
+    Update it with:
       brew reinstall --cask sayso@nightly
-    Go back to stable with:
-      brew uninstall --cask sayso@nightly && brew install --cask sayso
     The release notes say which branch and commit it was built from:
       https://github.com/hacker1db/SaySo/releases/tag/nightly
   EOS

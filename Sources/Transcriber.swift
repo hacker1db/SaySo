@@ -12,7 +12,7 @@ protocol SpeechEngine: AnyObject {
 /// Local speech-to-text with Phonon-2 (Fermion Research) on the Neural Engine. Audio never leaves this Mac.
 final class LocalTranscriber: SpeechEngine {
     static let modelURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Sayso/models/Phonon-2-CoreML", isDirectory: true)
+        .appendingPathComponent("\(AppInfo.supportURL.lastPathComponent)/models/Phonon-2-CoreML", isDirectory: true)
     static var modelInstalled: Bool { files.allSatisfy { FileManager.default.fileExists(atPath: modelURL.appendingPathComponent($0.path).path) } }
 
     /// The runtime files of huggingface.co/FermionResearch/Phonon-2-CoreML at a pinned commit, with sha256 from its SHA256SUMS.
@@ -230,7 +230,7 @@ final class DownloadGate: NSObject, URLSessionTaskDelegate {
 /// the transcript reaches the clipboard or the dictation is cancelled. On the next launch SaySo offers to recover it.
 enum Draft {
     static var url: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sayso/unfinished-dictation.txt")
+        AppInfo.supportURL.appendingPathComponent("unfinished-dictation.txt")
     }
     static func save(_ text: String) {
         guard !text.isEmpty else { return }
