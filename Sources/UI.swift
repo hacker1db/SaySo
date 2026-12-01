@@ -489,6 +489,28 @@ struct EnginePage: View {
     @Environment(\.colorScheme) private var scheme
     @State private var looking = false
     @State private var report: FoundryDiscovery.Report?
+    @State private var pending: DispatchWorkItem?
+
+    /// Paste the resource and stop typing: the lookup runs by itself after a short pause, and picks the best available model.
+    private func scheduleLookUp() {
+        pending?.cancel(); report = nil
+        guard FoundryConfig.resourceName(from: model.foundryResource) != nil else { return }
+        let work = DispatchWorkItem { lookUp() }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    private func lookUp() {
+        pending?.cancel()
+        guard !looking, !model.foundryResource.isEmpty else { return }
+        looking = true; report = nil
+        FoundryDiscovery.lookUp(model.foundryResource) { r in
+            report = r; looking = false
+            if let best = r.models.first(where: { $0.available }), !r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
+                model.foundryModel = best.name
+            }
+        }
+    }
 
     var body: some View {
         let theme = Theme(scheme)
@@ -508,21 +530,19 @@ struct EnginePage: View {
             if model.speechEngine == .foundry {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Azure AI Foundry resource").font(.system(size: 15, weight: .semibold))
-                    Text("The resource name or its URL, for example https://my-resource.cognitiveservices.azure.com. SaySo signs in with your Azure CLI login (`az login`); no keys are stored.")
+                    Text("Paste the resource name or its URL. SaySo checks it and picks the model for you. It signs in with your Azure CLI login (run `az login` once); no keys are stored.")
                         .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         TextField("my-resource or https://my-resource.cognitiveservices.azure.com", text: $model.foundryResource)
                             .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced))
-                        Button(looking ? "Looking up…" : "Look up models") {
-                            looking = true; report = nil
-                            FoundryDiscovery.lookUp(model.foundryResource) { r in
-                                report = r; looking = false
-                                if let first = r.models.first(where: { $0.available }), !r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
-                                    model.foundryModel = first.name
-                                }
-                            }
-                        }
-                        .buttonStyle(SoftButton()).disabled(looking || model.foundryResource.isEmpty)
+                            .onSubmit { lookUp() }
+                            .onChange(of: model.foundryResource) { _ in scheduleLookUp() }
+                        Button(looking ? "Checking…" : (report == nil ? "Look up models" : "Check again")) { lookUp() }
+                            .buttonStyle(SoftButton()).disabled(looking || model.foundryResource.isEmpty)
+                    }
+                    if let r = report, r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
+                        Label("Ready: dictation uses \(model.foundryModel) on \(r.resource?.name ?? "your resource")", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ok)
                     }
                     if let r = report {
                         if let res = r.resource {
