@@ -3,8 +3,14 @@ import CryptoKit
 import Foundation
 import PhononCoreML
 
+/// Turns one chunk of 16 kHz mono samples into text. Completion runs on the main queue. `DictationStream` talks only to this,
+/// so the engine (Phonon-2 on this Mac, or a cloud service) can change without touching chunking, cleanup or the draft.
+protocol SpeechEngine: AnyObject {
+    func transcribe(_ samples: [Float], completion: @escaping (Result<String, Error>) -> Void)
+}
+
 /// Local speech-to-text with Phonon-2 (Fermion Research) on the Neural Engine. Audio never leaves this Mac.
-final class LocalTranscriber {
+final class LocalTranscriber: SpeechEngine {
     static let modelURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Sayso/models/Phonon-2-CoreML", isDirectory: true)
     static var modelInstalled: Bool { files.allSatisfy { FileManager.default.fileExists(atPath: modelURL.appendingPathComponent($0.path).path) } }
@@ -265,7 +271,7 @@ struct Cleaner {
 /// is transcribed in the background. Stopping then only transcribes the tail (at most ~37 s), so the wait after you stop stays
 /// about the same for a 20-second note and a 10-minute one. All methods run on the main thread.
 final class DictationStream {
-    private let transcriber: LocalTranscriber
+    private let transcriber: SpeechEngine
     private let collector: AudioCollector
     private let cleaner: Cleaner
     private var refining: Set<Int> = []     // chunks Clarify is still rewriting
@@ -284,7 +290,7 @@ final class DictationStream {
 
     /// Each chunk is cleaned the moment its transcript arrives (see `Cleaner`). Clarify refinements may still be running when you
     /// stop; the stream waits at most `refineGraceSeconds` for them, so the wait after stopping stays short and predictable.
-    init(transcriber: LocalTranscriber, collector: AudioCollector, cleaner: Cleaner = .none) {
+    init(transcriber: SpeechEngine, collector: AudioCollector, cleaner: Cleaner = .none) {
         self.transcriber = transcriber; self.collector = collector; self.cleaner = cleaner
     }
 
