@@ -39,6 +39,24 @@ cosign verify-blob --bundle Sayso-vX.Y.Z.zip.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com Sayso-vX.Y.Z.zip
 ```
 
+### Nightly builds (for testing)
+
+The **`nightly`** prerelease is a signed and notarized test build. It is rebuilt every night from `main` when `main` has changed, and anyone with write access can rebuild it from any branch to test a feature before it merges:
+
+```sh
+gh workflow run nightly.yml -R hacker1db/SaySo -f ref=feat/foundry-speech-engine   # build a branch
+gh run watch -R hacker1db/SaySo "$(gh run list -R hacker1db/SaySo --workflow nightly.yml --limit 1 --json databaseId -q '.[0].databaseId')"
+```
+
+Install it in place of the stable app. It's the same app with the same settings, so the two casks conflict:
+
+```sh
+brew trust --cask hacker1db/sayso/sayso@nightly
+brew uninstall --cask sayso 2>/dev/null; brew install --cask hacker1db/sayso/sayso@nightly
+```
+
+Update with `brew reinstall --cask sayso@nightly`. The [nightly release notes](https://github.com/hacker1db/SaySo/releases/tag/nightly) say which branch and commit the build came from. To go back to stable, run `brew uninstall --cask sayso@nightly && brew install --cask sayso`.
+
 ### From source
 
 You need Xcode or the Command Line Tools with Swift 6 (`xcode-select --install`).
