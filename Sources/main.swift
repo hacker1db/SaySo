@@ -41,7 +41,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var engineQueue: DispatchQueue?
     private let transcriber = LocalTranscriber()
     private var collector: AudioCollector?
-    private var stream: DictationStream?
+    private var stream: DictationSession?
     private var progressTimer: Timer?
     private var foundryNote = ""
     private var recoverItem: NSMenuItem?
@@ -187,15 +187,24 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The engine for a new dictation: Phonon-2, or Azure AI Foundry when chosen and configured. Foundry falls back to
-    /// Phonon-2 per chunk, so the local model stays loaded either way.
-    private func activeEngine() -> SpeechEngine {
-        guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else { return transcriber }
-        return FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber) { [weak self] reason in
+    /// The dictation session for a new recording: Phonon-2 locally, Azure AI Foundry Realtime WebSocket when
+    /// MAI-Transcribe-2-Streaming is selected, or chunked Azure Speech fast transcription otherwise. Both Foundry
+    /// paths fall back to Phonon-2 automatically, so the local model stays loaded either way.
+    private func makeSession(collector: AudioCollector, cleaner: Cleaner) -> DictationSession {
+        guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else {
+            return DictationStream(transcriber: transcriber, collector: collector, cleaner: cleaner)
+        }
+        let onFallback: (String) -> Void = { [weak self] reason in
             guard let self = self else { return }
             trace("foundry fallback: %@", reason)
             if self.recording { self.foundryNote = " · Azure unavailable, using this Mac" }
         }
+        if FoundryConfig.isStreamingModel(model.foundryModel) {
+            return FoundryStreamingSession(resource: resource, model: model.foundryModel, collector: collector,
+                                           cleaner: cleaner, fallback: transcriber, onFallback: onFallback)
+        }
+        let engine = FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber, onFallback: onFallback)
+        return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner)
     }
 
     @objc private func openWindow() {
@@ -568,7 +577,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             engineQueue = queue
             tapInstalled = true
             collector = buffer
-            stream?.cancel(); stream = DictationStream(transcriber: activeEngine(), collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
+            stream?.cancel(); stream = makeSession(collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
             wordsCaptured = 0; foundryNote = ""
             stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
             stream?.start()

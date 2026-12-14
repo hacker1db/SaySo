@@ -1,16 +1,27 @@
 import Foundation
+import PhononCoreML
 
 /// Microsoft Entra tokens from the Azure CLI (`az account get-access-token`). No keys are stored: the CLI's own login is used,
 /// tokens stay in memory and are refreshed five minutes before they expire. Apps opened from the Dock do not get a shell PATH,
 /// so the usual install locations are searched.
 enum AzureCLI {
     static let speechScope = "https://cognitiveservices.azure.com/.default"
+    static let aiScope = "https://ai.azure.com/.default"
     static let managementScope = "https://management.azure.com/.default"
     private static let lock = NSLock()
     private static var cache: [String: (token: String, expires: Date)] = [:]
+    private static var realtimeScope = aiScope
 
     static var path: String? {
         ["/opt/homebrew/bin/az", "/usr/local/bin/az", "/usr/bin/az"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static var preferredRealtimeScope: String {
+        lock.lock(); defer { lock.unlock() }; return realtimeScope
+    }
+
+    static func setPreferredRealtimeScope(_ scope: String) {
+        lock.lock(); realtimeScope = scope; lock.unlock()
     }
 
     /// A bearer token for `scope`. Blocks while `az` runs (about a second on a cache miss), so call it off the main thread.
@@ -47,12 +58,20 @@ enum AzureCLI {
 }
 
 /// The only network path for the Foundry engine. Like `DownloadGate`, it refuses any request or redirect outside its hosts:
-/// Azure Resource Manager (resource lookup) and `*.cognitiveservices.azure.com` (transcription). It is used only while the
-/// Azure AI Foundry engine is selected; with the default local engine SaySo makes no Azure calls at all.
+/// Azure Resource Manager (resource lookup), `*.cognitiveservices.azure.com` (fast transcription), and
+/// `wss://*.services.ai.azure.com/mai/v1/realtime` (MAI-Transcribe-2-Streaming). It is used only while the Azure AI Foundry
+/// engine is selected; with the default local engine SaySo makes no Azure calls at all.
 final class AzureGate: NSObject, URLSessionTaskDelegate {
     static func allows(_ url: URL?) -> Bool {   // AzureGate
-        guard let url = url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
-        return host == "management.azure.com" || host.hasSuffix(".cognitiveservices.azure.com")
+        guard let url = url, let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return false }
+        switch scheme {
+        case "https":
+            return host == "management.azure.com" || host.hasSuffix(".cognitiveservices.azure.com")
+        case "wss":
+            return host.hasSuffix(".services.ai.azure.com") && url.path == "/mai/v1/realtime"
+        default:
+            return false
+        }
     }
     static let session: URLSession = {   // AzureGate session
         let config = URLSessionConfiguration.ephemeral   // AzureGate
@@ -78,6 +97,12 @@ final class AzureGate: NSObject, URLSessionTaskDelegate {
         }.resume()
         done.wait()
         return try result.get()
+    }
+
+    /// Opens a Realtime WebSocket through the gate.
+    static func webSocketTask(with request: URLRequest) throws -> URLSessionWebSocketTask {   // AzureGate
+        guard allows(request.url) else { throw NSError(domain: "Sayso", code: 22, userInfo: [NSLocalizedDescriptionKey: "Blocked a WebSocket outside Azure."]) }
+        return session.webSocketTask(with: request)   // AzureGate
     }
 }
 
@@ -136,6 +161,445 @@ final class FoundryEngine: SpeechEngine {
     }
 }
 
+/// Real-time streaming dictation over Azure AI Foundry's `/mai/v1/realtime` WebSocket (`MAI-Transcribe-2-Streaming`).
+/// Streams 16 kHz mono PCM16 audio as you talk so stopping only commits the tail. Any auth, connection, or protocol failure
+/// transparently falls back to Phonon-2 on this Mac for all uncommitted audio so no speech is lost. All public methods run on main.
+final class FoundryStreamingSession: DictationSession {
+    private enum State { case connecting, ready, failed }
+
+    private let resource: String
+    private let model: String
+    private let collector: AudioCollector
+    private let cleaner: Cleaner
+    private let fallback: SpeechEngine
+    private let onFallback: (String) -> Void
+    private let connectQueue = DispatchQueue(label: "sayso.foundry.realtime", qos: .userInitiated)
+
+    private var task: URLSessionWebSocketTask?   // AzureGate
+    private var state: State = .connecting
+    private var currentScope = AzureCLI.preferredRealtimeScope
+    private var retriedScope = false
+    private var sentSamples = 0
+    private var committedSamples = 0
+    private var pendingCommitEnds: [Int] = []
+    private var currentDeltas = ""
+    private var turnIndex = 0
+    private var texts: [Int: String] = [:]
+    private var refining: Set<Int> = []
+    private var refineCutoff = false
+    private var pendingFallbackChunks = 0
+    private var firstError: Error?
+    private var tickTimer: Timer?
+    private var finishTimeout: DispatchWorkItem?
+    private var done: ((String, Error?) -> Void)?
+    private var finishing = false
+    private var cancelled = false
+    private var reportedFallback = false
+
+    var onProgress: ((Int) -> Void)?
+
+    private static let rate = 16_000
+    private static let tickSeconds = 0.15
+    private static let minChunkSamples = 1_600       // 100 ms
+    private static let maxChunkSamples = 4_800       // 300 ms
+    private static let autoCommitSamples = 35 * 16_000
+    private static let finishGraceSeconds = 6.0
+
+    init(resource: String, model: String, collector: AudioCollector, cleaner: Cleaner = .none,
+         fallback: SpeechEngine, onFallback: @escaping (String) -> Void) {
+        self.resource = resource
+        self.model = model
+        self.collector = collector
+        self.cleaner = cleaner
+        self.fallback = fallback
+        self.onFallback = onFallback
+    }
+
+    func start() {
+        tickTimer = Timer.scheduledTimer(withTimeInterval: Self.tickSeconds, repeats: true) { [weak self] _ in
+            self?.pumpAudio(flushAll: false)
+        }
+        openSession(scope: currentScope)
+    }
+
+    private func openSession(scope: String) {
+        currentScope = scope
+        let resource = self.resource
+        connectQueue.async { [weak self] in
+            let tokenResult = Result { try AzureCLI.token(scope: scope) }
+            DispatchQueue.main.async {
+                guard let self = self, !self.cancelled, !self.finishing else { return }
+                switch tokenResult {
+                case .failure(let error):
+                    let alt = scope == AzureCLI.aiScope ? AzureCLI.speechScope : AzureCLI.aiScope
+                    if !self.retriedScope {
+                        self.retriedScope = true
+                        self.openSession(scope: alt)
+                        return
+                    }
+                    self.handleFailure(error.localizedDescription)
+                case .success(let token):
+                    var req = URLRequest(url: FoundryConfig.realtimeURL(resource: resource))   // AzureGate
+                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    do {
+                        let ws = try AzureGate.webSocketTask(with: req)
+                        self.task = ws
+                        ws.resume()
+                        self.receiveNext(on: ws)
+                    } catch {
+                        self.handleFailure(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func receiveNext(on ws: URLSessionWebSocketTask) {   // AzureGate
+        ws.receive { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, !self.cancelled, self.task === ws else { return }
+                switch result {
+                case .failure(let error):
+                    let status = (ws.response as? HTTPURLResponse)?.statusCode
+                    if let status = status, (status == 401 || status == 403), !self.retriedScope, self.state == .connecting, !self.finishing {
+                        self.retriedScope = true
+                        self.closeSocket()
+                        let alt = self.currentScope == AzureCLI.aiScope ? AzureCLI.speechScope : AzureCLI.aiScope
+                        self.openSession(scope: alt)
+                        return
+                    }
+                    let reason = status.map { FoundryConfig.errorReason(status: $0, body: Data(), streaming: true) } ?? error.localizedDescription
+                    self.handleFailure(reason)
+                case .success(let message):
+                    let data: Data
+                    switch message {
+                    case .string(let text): data = Data(text.utf8)
+                    case .data(let raw): data = raw
+                    @unknown default: data = Data()
+                    }
+                    self.handleServerData(data, on: ws)
+                    if !self.cancelled, self.task === ws { self.receiveNext(on: ws) }
+                }
+            }
+        }
+    }
+
+    private func sendJSON(_ data: Data, on ws: URLSessionWebSocketTask) {   // AzureGate
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        ws.send(.string(text)) { [weak self] error in
+            guard let error = error else { return }
+            DispatchQueue.main.async {
+                guard let self = self, !self.cancelled, self.task === ws else { return }
+                self.handleFailure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func handleServerData(_ data: Data, on ws: URLSessionWebSocketTask) {   // AzureGate
+        guard let event = FoundryConfig.parseRealtimeEvent(data) else { return }
+        switch event {
+        case .sessionCreated:
+            AzureCLI.setPreferredRealtimeScope(currentScope)
+            sendJSON(FoundryConfig.realtimeSessionUpdate(model: model), on: ws)
+        case .sessionUpdated:
+            state = .ready
+            trace("foundry realtime session ready (%@)", model)
+            pumpAudio(flushAll: false)
+        case .bufferCommitted:
+            break
+        case .delta(let text):
+            currentDeltas += text
+        case .intermediate:
+            break
+        case .completed(let transcript):
+            let raw = transcript.isEmpty ? currentDeltas.trimmingCharacters(in: .whitespacesAndNewlines) : transcript
+            currentDeltas = ""
+            let end = pendingCommitEnds.isEmpty ? sentSamples : pendingCommitEnds.removeFirst()
+            committedSamples = max(committedSamples, end)
+            collector.discard(before: committedSamples)
+            recordSegment(raw)
+            if finishing && pendingCommitEnds.isEmpty {
+                finishTimeout?.cancel(); finishTimeout = nil
+                closeSocket()
+                deliverIfDone()
+            }
+        case .failed(let reason):
+            handleFailure(reason)
+        case .ignored:
+            break
+        }
+    }
+
+    private func pumpAudio(flushAll: Bool) {
+        guard !cancelled, state == .ready, let ws = task else { return }
+        let n = collector.count
+        let minSize = flushAll ? 1 : Self.minChunkSamples
+        while n - sentSamples >= minSize {
+            let end = min(sentSamples + Self.maxChunkSamples, n)
+            let chunk = collector.slice(sentSamples..<end)
+            sendJSON(FoundryConfig.realtimeAudioAppend(chunk), on: ws)
+            sentSamples = end
+        }
+        let lastCommittedOrPending = pendingCommitEnds.last ?? committedSamples
+        if !flushAll && sentSamples - lastCommittedOrPending >= Self.autoCommitSamples {
+            sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
+            pendingCommitEnds.append(sentSamples)
+        }
+    }
+
+    private func recordSegment(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let index = turnIndex; turnIndex += 1
+        let base = cleaner.prepare(trimmed)
+        texts[index] = cleaner.finish(base)
+        if let refine = cleaner.refine, !refineCutoff, !base.isEmpty {
+            refining.insert(index)
+            refine(base) { [weak self] better in
+                guard let self = self, !self.cancelled, self.refining.remove(index) != nil else { return }
+                if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                self.deliverIfDone()
+            }
+        }
+        checkpoint()
+    }
+
+    private var joined: String {
+        (0..<turnIndex).compactMap { texts[$0] }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private func checkpoint() {
+        let text = joined
+        Draft.save(text)
+        onProgress?(text.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
+    private func handleFailure(_ reason: String) {
+        guard state != .failed else { return }
+        state = .failed
+        closeSocket()
+        trace("foundry realtime failed, using Phonon-2: %@", reason)
+        if !reportedFallback {
+            reportedFallback = true
+            onFallback(reason)
+        }
+        if finishing {
+            finishTimeout?.cancel(); finishTimeout = nil
+            pendingCommitEnds.removeAll()
+            fallbackRemainingAudio()
+        }
+    }
+
+    private func fallbackRemainingAudio() {
+        let n = collector.count
+        guard n > committedSamples, n >= 8_000 else {
+            committedSamples = n
+            collector.discard(before: n)
+            deliverIfDone()
+            return
+        }
+        let tail = collector.slice(committedSamples..<n)
+        committedSamples = n
+        collector.discard(before: n)
+        let windows = Segmenter.plan(tail)
+        guard !windows.isEmpty else { deliverIfDone(); return }
+        for w in windows {
+            let chunk = Array(tail[w.0..<w.1])
+            let index = turnIndex; turnIndex += 1
+            pendingFallbackChunks += 1
+            fallback.transcribe(chunk) { result in
+                guard !self.cancelled else { return }
+                switch result {
+                case .success(let text) where !text.isEmpty:
+                    let base = self.cleaner.prepare(text)
+                    self.texts[index] = self.cleaner.finish(base)
+                    if let refine = self.cleaner.refine, !self.refineCutoff, !base.isEmpty {
+                        self.refining.insert(index)
+                        refine(base) { better in
+                            guard !self.cancelled, self.refining.remove(index) != nil else { return }
+                            if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                            self.deliverIfDone()
+                        }
+                    }
+                    self.checkpoint()
+                case .success: break
+                case .failure(let error): if self.firstError == nil { self.firstError = error }
+                }
+                self.pendingFallbackChunks -= 1
+                self.deliverIfDone()
+            }
+        }
+    }
+
+    func finish(_ completion: @escaping (String, Error?) -> Void) {
+        tickTimer?.invalidate(); tickTimer = nil
+        finishing = true
+        done = completion
+        let n = collector.count
+        trace("foundry realtime finish: %d samples, %d committed, state: %@", n, committedSamples, "\(state)")
+        if cleaner.refine != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + DictationStream.refineGraceSeconds) {
+                guard !self.cancelled else { return }
+                self.refineCutoff = true
+                if !self.refining.isEmpty { trace("clarify: %d chunks kept their Tidy text", self.refining.count) }
+                self.refining.removeAll()
+                self.deliverIfDone()
+            }
+        }
+        if n < 8_000 && texts.isEmpty {
+            closeSocket()
+            collector.discard(before: n)
+            deliverIfDone()
+            return
+        }
+        switch state {
+        case .ready:
+            pumpAudio(flushAll: true)
+            let lastCommittedOrPending = pendingCommitEnds.last ?? committedSamples
+            if sentSamples > lastCommittedOrPending, let ws = task {
+                sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
+                pendingCommitEnds.append(sentSamples)
+            }
+            if pendingCommitEnds.isEmpty {
+                closeSocket()
+                deliverIfDone()
+                return
+            }
+            let guardWork = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.cancelled, self.done != nil else { return }
+                self.handleFailure("Timed out waiting for Azure Realtime transcription.")
+            }
+            finishTimeout = guardWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.finishGraceSeconds, execute: guardWork)
+        case .connecting:
+            // If the WebSocket hasn't finished connecting by the time the user stops, fall back immediately instead of stalling.
+            handleFailure("Azure Realtime was still connecting.")
+        case .failed:
+            fallbackRemainingAudio()
+        }
+    }
+
+    private func deliverIfDone() {
+        guard let done = done, pendingCommitEnds.isEmpty, pendingFallbackChunks == 0,
+              refining.isEmpty || refineCutoff else { return }
+        self.done = nil
+        finishTimeout?.cancel(); finishTimeout = nil
+        done(joined, firstError)
+    }
+
+    private func closeSocket() {
+        task?.cancel(with: .normalClosure, reason: nil)
+        task = nil
+    }
+
+    func cancel() {
+        cancelled = true
+        tickTimer?.invalidate(); tickTimer = nil
+        finishTimeout?.cancel(); finishTimeout = nil
+        closeSocket()
+        done = nil
+    }
+}
+
+/// Probes `MAI-Transcribe-2-Streaming` over `/mai/v1/realtime` with one second of silence so "Look up models" and
+/// `--foundry-lookup` confirm auth, deployment, and WebSocket reachability. Call off the main thread.
+enum FoundryStreamingProbe {
+    static func probe(resource: String, model: String) throws {
+        let primary = AzureCLI.preferredRealtimeScope
+        let secondary = primary == AzureCLI.aiScope ? AzureCLI.speechScope : AzureCLI.aiScope
+        do {
+            try attempt(resource: resource, model: model, scope: primary)
+            AzureCLI.setPreferredRealtimeScope(primary)
+        } catch let err as NSError where err.code == 401 || err.code == 403 || err.code == 21 {
+            try attempt(resource: resource, model: model, scope: secondary)
+            AzureCLI.setPreferredRealtimeScope(secondary)
+        }
+    }
+
+    private static func attempt(resource: String, model: String, scope: String) throws {
+        let token = try AzureCLI.token(scope: scope)
+        var req = URLRequest(url: FoundryConfig.realtimeURL(resource: resource))   // AzureGate
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let ws = try AzureGate.webSocketTask(with: req)
+        let lock = NSLock()
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<Void, Error>?
+        var committed = false
+
+        func finish(_ r: Result<Void, Error>) {
+            lock.lock()
+            let first = outcome == nil
+            if first { outcome = r }
+            lock.unlock()
+            if first {
+                ws.cancel(with: .normalClosure, reason: nil)
+                sem.signal()
+            }
+        }
+
+        func send(_ data: Data) {
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            ws.send(.string(text)) { error in
+                if let error = error { finish(.failure(error)) }
+            }
+        }
+
+        func next() {
+            ws.receive { result in
+                switch result {
+                case .failure(let error):
+                    let status = (ws.response as? HTTPURLResponse)?.statusCode
+                    if let status = status {
+                        finish(.failure(NSError(domain: "Sayso", code: status, userInfo: [NSLocalizedDescriptionKey: FoundryConfig.errorReason(status: status, body: Data(), streaming: true)])))
+                    } else {
+                        finish(.failure(error))
+                    }
+                case .success(let message):
+                    let data: Data
+                    switch message {
+                    case .string(let text): data = Data(text.utf8)
+                    case .data(let raw): data = raw
+                    @unknown default: data = Data()
+                    }
+                    if let event = FoundryConfig.parseRealtimeEvent(data) {
+                        switch event {
+                        case .sessionCreated:
+                            send(FoundryConfig.realtimeSessionUpdate(model: model))
+                        case .sessionUpdated:
+                            let silence = [Float](repeating: 0, count: 16_000)
+                            send(FoundryConfig.realtimeAudioAppend(silence))
+                            send(FoundryConfig.realtimeAudioCommit)
+                        case .bufferCommitted:
+                            lock.lock(); committed = true; lock.unlock()
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
+                                finish(.success(()))
+                            }
+                        case .completed:
+                            finish(.success(()))
+                        case .failed(let reason):
+                            finish(.failure(NSError(domain: "Sayso", code: 27, userInfo: [NSLocalizedDescriptionKey: reason])))
+                        case .delta, .intermediate, .ignored:
+                            break
+                        }
+                    }
+                    lock.lock(); let done = outcome != nil; lock.unlock()
+                    if !done { next() }
+                }
+            }
+        }
+
+        ws.resume()
+        next()
+        if sem.wait(timeout: .now() + 10) == .timedOut {
+            lock.lock(); let wasCommitted = committed; lock.unlock()
+            let reason = wasCommitted ? "Timed out after commit." : "Timed out connecting to \(FoundryConfig.realtimeURL(resource: resource).host ?? resource)."
+            finish(wasCommitted ? .success(()) : .failure(NSError(domain: "Sayso", code: 28, userInfo: [NSLocalizedDescriptionKey: reason])))
+        }
+        lock.lock(); let finalResult = outcome!; lock.unlock()
+        try finalResult.get()
+    }
+}
+
 /// "Look up models": finds the resource with Azure Resource Graph (all subscriptions the CLI login can see), checks its kind,
 /// region and custom subdomain against Microsoft's documented MAI-Transcribe availability, then probes each candidate model
 /// with one second of silence to confirm that this login can really use it.
@@ -154,7 +618,7 @@ enum FoundryDiscovery {
 
     static func run(_ input: String) -> Report {
         guard let name = FoundryConfig.resourceName(from: input) else {
-            return Report(resource: nil, models: [], problem: "Enter a resource name or its URL, like https://my-resource.cognitiveservices.azure.com.")
+            return Report(resource: nil, models: [], problem: "Enter a resource name or its URL, like https://my-resource.services.ai.azure.com.")
         }
         let resource: Resource
         do {
@@ -164,18 +628,28 @@ enum FoundryDiscovery {
             resource = found
         } catch { return Report(resource: nil, models: [], problem: error.localizedDescription) }
 
+        let location = resource.location.lowercased()
         var problems: [String] = []
         if !FoundryConfig.kinds.contains(resource.kind.lowercased()) { problems.append("It is a \(resource.kind) resource; MAI-Transcribe needs an AI Foundry (AIServices) or Speech resource.") }
         if resource.subdomain.isEmpty { problems.append("It has no custom subdomain, which Microsoft Entra sign-in requires.") }
-        if !FoundryConfig.regions.contains(resource.location.lowercased()) {
-            problems.append("Its region, \(resource.location), is not one where Microsoft offers MAI-Transcribe (\(FoundryConfig.regions.sorted().joined(separator: ", "))).")
+        if !FoundryConfig.allRegions.contains(location) {
+            problems.append("Its region, \(resource.location), is not one where Microsoft offers MAI-Transcribe (\(FoundryConfig.allRegions.sorted().joined(separator: ", "))).")
         }
         guard problems.isEmpty else { return Report(resource: resource, models: [], problem: problems.joined(separator: " ")) }
 
         let silence = [Float](repeating: 0, count: 16_000)
         let models = FoundryConfig.models.map { m -> ModelStatus in
+            let allowed = FoundryConfig.regions(forModel: m.name)
+            guard allowed.contains(location) else {
+                return ModelStatus(name: m.name, note: m.note, available: false,
+                                   detail: "Not offered in \(resource.location) (available in \(allowed.sorted().joined(separator: ", ")))")
+            }
             do {
-                _ = try FoundryEngine.request(samples: silence, resource: resource.subdomain, model: m.name)
+                if FoundryConfig.isStreamingModel(m.name) {
+                    try FoundryStreamingProbe.probe(resource: resource.subdomain, model: m.name)
+                } else {
+                    _ = try FoundryEngine.request(samples: silence, resource: resource.subdomain, model: m.name)
+                }
                 return ModelStatus(name: m.name, note: m.note, available: true, detail: "Available")
             } catch { return ModelStatus(name: m.name, note: m.note, available: false, detail: error.localizedDescription) }
         }
@@ -195,7 +669,7 @@ enum FoundryDiscovery {
         req.httpBody = try JSONSerialization.data(withJSONObject: ["query": query])
         let (status, data) = try AzureGate.send(req)
         guard status == 200 else { throw NSError(domain: "Sayso", code: 26, userInfo: [NSLocalizedDescriptionKey: "Resource lookup failed: \(FoundryConfig.errorReason(status: status, body: data))"]) }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = json["data"] as? [[String: Any]], let row = rows.first else { return nil }
         return Resource(name: row["name"] as? String ?? name, kind: row["kind"] as? String ?? "", location: row["location"] as? String ?? "",
                         subdomain: (row["subdomain"] as? String ?? "").lowercased())
