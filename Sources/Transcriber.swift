@@ -266,11 +266,19 @@ struct Cleaner {
     }
 }
 
+/// One dictation recording from start to final cleaned transcript. All methods run on the main thread.
+protocol DictationSession: AnyObject {
+    var onProgress: ((Int) -> Void)? { get set }
+    func start()
+    func finish(_ completion: @escaping (String, Error?) -> Void)
+    func cancel()
+}
+
 /// Transcribes a dictation while it is still being recorded. Every two seconds, audio beyond 35 s past the last cut is split at
 /// pauses with Phonon's own long-audio rule (cuts in the longest quiet run 25–35 s after the previous cut) and each finished chunk
 /// is transcribed in the background. Stopping then only transcribes the tail (at most ~37 s), so the wait after you stop stays
 /// about the same for a 20-second note and a 10-minute one. All methods run on the main thread.
-final class DictationStream {
+final class DictationStream: DictationSession {
     private let transcriber: SpeechEngine
     private let collector: AudioCollector
     private let cleaner: Cleaner

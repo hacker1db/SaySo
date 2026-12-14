@@ -84,12 +84,28 @@ check(FoundryConfig.resourceName(from: " acme-ai ") == "acme-ai", "bare resource
 check(FoundryConfig.resourceName(from: "acme' or 1==1") == nil, "rejects characters outside a subdomain (no query injection)")
 check(FoundryConfig.resourceName(from: "-bad") == nil, "rejects a leading hyphen")
 check(FoundryConfig.transcribeURL(resource: "acme-ai").absoluteString == "https://acme-ai.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15", "transcribe URL")
+check(FoundryConfig.realtimeURL(resource: "acme-ai").absoluteString == "wss://acme-ai.services.ai.azure.com/mai/v1/realtime", "realtime URL")
+check(FoundryConfig.isStreamingModel("MAI-Transcribe-2-Streaming") && !FoundryConfig.isStreamingModel("MAI-Transcribe-2"), "streaming model detection")
+check(FoundryConfig.regions(forModel: "MAI-Transcribe-2-Streaming").contains("eastus2") && !FoundryConfig.regions(forModel: "MAI-Transcribe-2").contains("eastus2"), "streaming regions include eastus2")
+check(FoundryConfig.pcm16([0, 0.5, -0.5, 1]).count == 8, "16-bit PCM byte count")
 let wav = FoundryConfig.wav([0, 0.5, -0.5, 1])
 check(wav.count == 44 + 8 && String(data: wav.prefix(4), encoding: .ascii) == "RIFF", "16-bit mono WAV")
 let def = String(data: FoundryConfig.definition(model: "MAI-Transcribe-2"), encoding: .utf8) ?? ""
 check(def.contains("\"model\":\"MAI-Transcribe-2\"") && def.contains("\"enabled\":true") && def.contains("\"locales\":[\"en\"]"), "definition JSON: \(def)")
+let sessionUpdate = String(data: FoundryConfig.realtimeSessionUpdate(model: "MAI-Transcribe-2-Streaming"), encoding: .utf8) ?? ""
+check(sessionUpdate.contains("\"type\":\"session.update\"") && sessionUpdate.contains("\"model\":\"mai-transcribe-2-streaming\"") && sessionUpdate.contains("\"rate\":16000") && sessionUpdate.contains("\"turn_detection\":null"), "realtime session.update JSON: \(sessionUpdate)")
+let appendEvt = String(data: FoundryConfig.realtimeAudioAppend([0, 1]), encoding: .utf8) ?? ""
+check(appendEvt.contains("\"type\":\"input_audio_buffer.append\"") && appendEvt.contains("\"audio\":"), "realtime audio append JSON")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"session.created\"}".utf8)) == .sessionCreated, "parse session.created")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"session.updated\"}".utf8)) == .sessionUpdated, "parse session.updated")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"input_audio_buffer.committed\"}".utf8)) == .bufferCommitted, "parse buffer committed")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"delta\":\"Hello\"}".utf8)) == .delta("Hello"), "parse delta")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"conversation.item.input_audio_transcription.intermediate\",\"intermediate\":\" world\"}".utf8)) == .intermediate(" world"), "parse intermediate")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"transcript\":\"Hello world!\"}".utf8)) == .completed("Hello world!"), "parse completed")
+check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"error\",\"error\":{\"code\":\"invalid_request_error\",\"message\":\"bad\"}}".utf8)) == .failed("invalid_request_error: bad"), "parse error")
 check(FoundryConfig.transcript(fromResponse: Data("{\"durationMilliseconds\":900,\"combinedPhrases\":[{\"text\":\"Hello there.\"}],\"phrases\":[]}".utf8)) == "Hello there.", "combinedPhrases text")
 check(FoundryConfig.errorReason(status: 403, body: Data()).contains("Speech User"), "403 explains the role")
+check(FoundryConfig.errorReason(status: 403, body: Data(), streaming: true).contains("Azure AI User"), "403 streaming explains Azure AI User role")
 print("ShortcutTests: all checks passed")
 
 check(DictationStatistics.savedSeconds(words: 0, seconds: 0) == 0, "empty stats")

@@ -1,6 +1,6 @@
 # Use Azure AI Foundry (MAI-Transcribe) with SaySo
 
-SaySo transcribes on your Mac by default. If your team has an Azure AI Foundry resource, SaySo can send dictation to Microsoft's **MAI-Transcribe-2** model instead. You keep everything else: the shortcut, streaming, cleanup and custom words.
+SaySo transcribes on your Mac by default. If your team has an Azure AI Foundry resource, SaySo can send dictation to Microsoft's **MAI-Transcribe-2-Streaming** (live WebSocket streaming) or **MAI-Transcribe-2** (fast transcription) model instead. You keep everything else: the shortcut, streaming, cleanup and custom words.
 
 ## Set up SaySo (2 steps)
 
@@ -26,8 +26,8 @@ SaySo stores no keys. It uses your Azure CLI login, gets a short-lived Microsoft
 | Check | How |
 |---|---|
 | The resource exists and you can see it | Azure Resource Graph, across every subscription your `az login` can see |
-| It can run MAI-Transcribe | Its type is **AIServices** (Foundry) or **SpeechServices**, it has a **custom subdomain**, and it's in a supported region |
-| You're allowed to use each model | SaySo sends one second of silence to each model (**MAI-Transcribe-2**, and **MAI-Transcribe-1.5** until Microsoft retires it on 2026-12-19) |
+| It can run MAI-Transcribe | Its type is **AIServices** (Foundry) or **SpeechServices**, it has a **custom subdomain**, and it's in a supported region (`centralus`, `eastus2`, `southeastasia`, `swedencentral` for **MAI-Transcribe-2-Streaming**; `centralindia`, `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2` for **MAI-Transcribe-2** / **1.5**) |
+| You're allowed to use each model | SaySo probes each model available in that region with one second of silence (**MAI-Transcribe-2-Streaming** over `wss://<resource>.services.ai.azure.com/mai/v1/realtime`, and **MAI-Transcribe-2** / **1.5** over fast transcription) |
 
 Microsoft has no API that lists which MAI models a resource can use, so the silent test is how SaySo finds out. Each model shows **Available** or a reason. To run the same check from Terminal:
 
@@ -46,9 +46,9 @@ SaySo sends each ~30 seconds of speech to Azure while you talk.
 
 ## Privacy
 
-With **Azure AI Foundry** selected, your dictation audio goes to *your organization's* Azure resource, at `https://<resource>.cognitiveservices.azure.com`. It goes nowhere else.
+With **Azure AI Foundry** selected, your dictation audio goes to *your organization's* Azure resource, at `wss://<resource>.services.ai.azure.com/mai/v1/realtime` (for **MAI-Transcribe-2-Streaming**) or `https://<resource>.cognitiveservices.azure.com` (for **MAI-Transcribe-2** / **1.5**). It goes nowhere else.
 
-- SaySo's network check (`scripts/check-network.sh`, run in CI) allows only Azure Resource Manager (for the lookup) and `*.cognitiveservices.azure.com` (for transcription).
+- SaySo's network check (`scripts/check-network.sh`, run in CI) allows only Azure Resource Manager (for the lookup), `*.cognitiveservices.azure.com`, and `wss://*.services.ai.azure.com/mai/v1/realtime`.
 - Microsoft's handling of the audio is described in [Data, privacy, and security for Speech to text](https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/speech-service/speech-to-text/data-privacy-security).
 
 Switch back to **On this Mac (Phonon-2)** at any time, and no audio leaves the Mac.

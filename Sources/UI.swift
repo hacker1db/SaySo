@@ -523,7 +523,7 @@ struct EnginePage: View {
                 .pickerStyle(.segmented).labelsHidden()
                 Text(model.speechEngine == .local
                      ? "Phonon-2 runs on this Mac\u{2019}s Neural Engine. Audio never leaves the Mac."
-                     : "Each chunk of audio is sent to your Azure resource and transcribed by MAI-Transcribe. If Azure fails for a chunk (not signed in, offline, throttled), that chunk is transcribed on this Mac instead.")
+                     : "Audio is sent to your Azure AI Foundry resource (live over WebSocket for MAI-Transcribe-2-Streaming, or in chunks for MAI-Transcribe-2). If Azure fails (not signed in, offline, throttled), SaySo transcribes on this Mac instead.")
                     .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
