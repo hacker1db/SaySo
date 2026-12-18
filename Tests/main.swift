@@ -6,59 +6,102 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = 
 }
 
 var g = TapGesture()
-// Double-tap starts.
-g.triggerDown(at: 0.00); check(g.triggerUp(at: 0.10, active: false) == .none, "first tap only arms")
-g.triggerDown(at: 0.30); check(g.triggerUp(at: 0.38, active: false) == .start, "second quick tap starts")
+// Double-tap starts immediately on the second key-down; releasing that second tap keeps listening.
+check(g.triggerDown(at: 0.00, keyCode: 54) == .none, "first press only starts a tap")
+check(g.triggerUp(at: 0.10, active: false) == .none, "first tap only arms")
+check(g.triggerDown(at: 0.30, keyCode: 54) == .start, "second quick press starts immediately on key-down")
+check(g.triggerUp(at: 0.38, active: true) == .none, "releasing the tap that started double-tap does not stop")
 // While listening, one tap stops.
-g.triggerDown(at: 5.00); check(g.triggerUp(at: 5.10, active: true) == .stop, "single tap stops while listening")
+check(g.triggerDown(at: 5.00, keyCode: 54, active: true) == .none, "press while listening waits for release")
+check(g.triggerUp(at: 5.10, active: true) == .stop, "single tap stops while listening")
 
-// Slow second tap does not start.
+// Hold-to-talk (0.35 s, matching maxTap so there is no dead zone).
 var h = TapGesture()
-h.triggerDown(at: 0); check(h.holdCheck(at: 0.5, active: false) == .start, "holding alone starts")
+h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.35, active: false) == .start, "holding alone starts at 0.35 s")
 check(h.triggerUp(at: 2.0, active: true) == .stop, "releasing a hold finishes")
 h = TapGesture()
-h.triggerDown(at: 0); _ = h.holdCheck(at: 0.5, active: false)
+h.triggerDown(at: 0, keyCode: 54); _ = h.holdCheck(at: 0.35, active: false)
 check(h.otherInput() == .cancel, "⌘+key during hold cancels")
 check(h.triggerUp(at: 0.8, active: false) == .none, "release after cancelled hold does nothing")
 h = TapGesture()
-h.triggerDown(at: 0); h.otherInput(); check(h.holdCheck(at: 0.5, active: false) == .none, "⌘C held is not hold-to-talk")
+h.triggerDown(at: 0, keyCode: 54); h.otherInput(); check(h.holdCheck(at: 0.35, active: false) == .none, "⌘C held is not hold-to-talk")
 h = TapGesture()
-h.triggerDown(at: 0); check(h.holdCheck(at: 0.5, active: true) == .none, "hold while listening does nothing")
+h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.35, active: true) == .none, "hold while listening does nothing")
 h = TapGesture()
-h.triggerDown(at: 0); check(h.holdCheck(at: 0.2, active: false) == .none, "short press is not a hold")
+h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.2, active: false) == .none, "short press is not a hold")
 
+// Slow second tap does not start.
 g = TapGesture()
-g.triggerDown(at: 0); _ = g.triggerUp(at: 0.1, active: false)
-g.triggerDown(at: 1.0); check(g.triggerUp(at: 1.1, active: false) == .none, "gap too long")
+g.triggerDown(at: 0, keyCode: 54); _ = g.triggerUp(at: 0.1, active: false)
+check(g.triggerDown(at: 1.0, keyCode: 54) == .none, "gap too long on down")
+check(g.triggerUp(at: 1.1, active: false) == .none, "gap too long on up")
 
-// A held key is not a tap.
+// A held first press is not a tap and does not arm a double-tap.
 g = TapGesture()
-g.triggerDown(at: 0); _ = g.triggerUp(at: 0.1, active: false)
-g.triggerDown(at: 0.3); check(g.triggerUp(at: 1.2, active: false) == .none, "held press is not a tap")
+g.triggerDown(at: 0, keyCode: 54); check(g.triggerUp(at: 0.5, active: false) == .none, "held press is not a tap")
+check(g.triggerDown(at: 0.6, keyCode: 54) == .none, "tap after long press does not start")
 
-// ⌘C between taps: the shortcut spoils the press and voids the pending tap.
+// ⌘C right after a stray tap: speculative start on second down is immediately cancelled by otherInput.
 g = TapGesture()
-g.triggerDown(at: 0); _ = g.triggerUp(at: 0.1, active: false)
-g.triggerDown(at: 0.2); g.otherInput(); check(g.triggerUp(at: 0.3, active: false) == .none, "⌘C does not start")
-g.triggerDown(at: 0.4); check(g.triggerUp(at: 0.45, active: false) == .none, "pending tap was voided by ⌘C")
+g.triggerDown(at: 0, keyCode: 54); _ = g.triggerUp(at: 0.1, active: false)
+check(g.triggerDown(at: 0.2, keyCode: 54) == .start, "second press starts speculatively")
+check(g.otherInput() == .cancel, "pressing C before releasing cancels the speculative start")
+check(g.triggerUp(at: 0.3, active: false) == .none, "releasing ⌘ after ⌘C does nothing")
+check(g.triggerDown(at: 0.4, keyCode: 54) == .none, "pending tap was voided by ⌘C")
+check(g.triggerUp(at: 0.45, active: false) == .none, "single tap after ⌘C only arms")
 
 // ⌘V while listening does not stop dictation.
 g = TapGesture()
-g.triggerDown(at: 0); g.otherInput(); check(g.triggerUp(at: 0.1, active: true) == .none, "shortcut while listening keeps going")
+g.triggerDown(at: 0, keyCode: 54, active: true); g.otherInput(); check(g.triggerUp(at: 0.1, active: true) == .none, "shortcut while listening keeps going")
 
 // Both ⌘ keys overlapping (hold left ⌘, ⌘C, tap right ⌘): never a clean tap, spoil survives.
 g = TapGesture()
-g.triggerDown(at: 0); g.otherInput(); g.triggerDown(at: 0.1)
+g.triggerDown(at: 0, keyCode: 55, active: true); g.otherInput(); g.triggerDown(at: 0.1, keyCode: 54, active: true)
 check(g.triggerUp(at: 0.15, active: true) == .none, "overlapping command keys do not stop")
 g = TapGesture()
-g.triggerDown(at: 0); g.triggerDown(at: 0.05)
+g.triggerDown(at: 0, keyCode: 55, active: true); g.triggerDown(at: 0.05, keyCode: 54, active: true)
 check(g.triggerUp(at: 0.1, active: true) == .none, "two keys down at once is not a tap")
+
+// Lost key-up recovery: same physical key pressed again (e.g. after lock screen / Secure Input) recovers cleanly.
+g = TapGesture()
+g.triggerDown(at: 0, keyCode: 54) // key-up lost by macOS
+check(g.triggerDown(at: 5.0, keyCode: 54) == .none, "same physical key recovers from lost key-up")
+check(g.triggerUp(at: 5.08, active: false) == .none, "first recovered tap arms cleanly")
+check(g.triggerDown(at: 5.20, keyCode: 54) == .start, "second tap after lost key-up starts immediately")
+
+// Timing defaults: hold starts as soon as a press stops being a tap; a slightly longer gap allowed between taps.
+check(TapGesture().holdDelay == 0.35 && TapGesture().maxTap == 0.35 && TapGesture().maxGap == 0.45, "gesture timing defaults")
+g = TapGesture()
+check(!g.isPressed, "idle gesture is not pressed")
+g.triggerDown(at: 0, keyCode: 54); check(g.isPressed, "pressed after key-down")
+_ = g.triggerUp(at: 0.1, active: false); check(!g.isPressed, "released after key-up")
+// A gap just inside maxGap still starts; just outside does not.
+g = TapGesture()
+g.triggerDown(at: 0, keyCode: 54); _ = g.triggerUp(at: 0.1, active: false)
+check(g.triggerDown(at: 0.54, keyCode: 54) == .start, "second press 0.44 s after first release starts")
+g = TapGesture()
+g.triggerDown(at: 0, keyCode: 54); _ = g.triggerUp(at: 0.1, active: false)
+check(g.triggerDown(at: 0.56, keyCode: 54) == .none, "second press 0.46 s after first release does not start")
+// A double-tap while busy (e.g. still transcribing) never starts.
+g = TapGesture()
+g.triggerDown(at: 0, keyCode: 54, active: true); _ = g.triggerUp(at: 0.1, active: false)
+check(g.triggerDown(at: 0.2, keyCode: 54, active: true) == .none, "no speculative start while busy")
+
+// Reset clears stale state.
+g = TapGesture()
+g.triggerDown(at: 0, keyCode: 54); g.reset()
+check(g.holdCheck(at: 1.0, active: false) == .none, "reset cancels stale hold")
 
 // ⌘-click: the click (reported as other input) spoils the press.
 g = TapGesture()
-g.triggerDown(at: 0); g.otherInput(); check(g.triggerUp(at: 0.2, active: true) == .none, "⌘-click does not stop")
+g.triggerDown(at: 0, keyCode: 54, active: true); g.otherInput(); check(g.triggerUp(at: 0.2, active: true) == .none, "⌘-click does not stop")
 
 check(ShortcutTrigger.deviceMask(forKeyCode: 54) == 0x10 && ShortcutTrigger.deviceMask(forKeyCode: 55) == 0x08, "device masks")
+check(ShortcutTrigger.isKeyDown(keyCode: 54, rawFlags: 0x100110, genericFlagPresent: true) == true, "right ⌘ down with device bit")
+check(ShortcutTrigger.isKeyDown(keyCode: 54, rawFlags: 0x100108, genericFlagPresent: true) == false, "right ⌘ up while left ⌘ held")
+check(ShortcutTrigger.isKeyDown(keyCode: 54, rawFlags: 0x100000, genericFlagPresent: true) == true, "synthetic right ⌘ down without device bits")
+check(ShortcutTrigger.isKeyDown(keyCode: 56, rawFlags: 0x100, genericFlagPresent: false) == false, "shift release detected as up")
+check(ShortcutTrigger.isKeyDown(keyCode: 56, rawFlags: 0x20102, genericFlagPresent: true) == true, "shift press detected as down")
 
 // Release without a recorded press is ignored.
 g = TapGesture()

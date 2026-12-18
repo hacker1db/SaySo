@@ -17,9 +17,40 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     )
 
     private enum EngineSetupResult {
-        case started(engine: AVAudioEngine, input: AVAudioInputNode, collector: AudioCollector)
+        case started(engine: AVAudioEngine, input: AVAudioInputNode, collector: AudioCollector, warm: Bool)
         case invalidFormat
         case failed(Error)
+        case cancelled
+    }
+
+    /// Holds one stopped, pre-prepared AVAudioEngine on its owning `audioQueue` so dictation starts in ~65 ms
+    /// instead of ~230 ms (measured with `--self-test`). `prepare()` does not start audio IO (CoreAudio DeviceIsRunningSomewhere stays 0,
+    /// so macOS never shows the orange mic indicator while idle). Accessed only on its owning `audioQueue`.
+    private final class WarmAudioPool {
+        private struct Entry {
+            let engine: AVAudioEngine
+            let input: AVAudioInputNode
+            let voiceIsolation: Bool
+        }
+        private var entry: Entry?
+
+        func take(voiceIsolation: Bool) -> (AVAudioEngine, AVAudioInputNode)? {
+            guard let existing = entry else { return nil }
+            entry = nil
+            guard existing.voiceIsolation == voiceIsolation else { return nil }
+            return (existing.engine, existing.input)
+        }
+
+        func hasMatching(voiceIsolation: Bool) -> Bool {
+            entry?.voiceIsolation == voiceIsolation
+        }
+
+        func store(_ engine: AVAudioEngine, input: AVAudioInputNode, voiceIsolation: Bool) {
+            entry = Entry(engine: engine, input: input, voiceIsolation: voiceIsolation)
+        }
+
+        func clear() { entry = nil }
+        func owns(_ engine: AVAudioEngine) -> Bool { entry?.engine === engine }
     }
 
     private final class SetupToken {
@@ -35,10 +66,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var stateItem: NSMenuItem!
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
-    private var audioQueue = DispatchQueue(label: "sayso.audio")
+    private var audioQueue = DispatchQueue(label: "sayso.audio", qos: .userInteractive)
+    private var audioPool = WarmAudioPool()
     private var engine: AVAudioEngine?
     private var inputNode: AVAudioInputNode?
     private var engineQueue: DispatchQueue?
+    private var enginePool: WarmAudioPool?
+    private var engineVoiceIsolation = false
     private let transcriber = LocalTranscriber()
     private var collector: AudioCollector?
     private var stream: DictationSession?
@@ -54,6 +88,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var speechReady = false        // Phonon-2 loaded and verified
     private var speechError: String?       // why the last load failed, if it did
     private var speechLoading = false
+    private var warmLoad = false           // this load found a compiled, signed model: recording may start before it finishes
     private var transcript = ""
     private var lastTranscript = ""
     private var generation = UUID()
@@ -65,6 +100,16 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var previousApp: NSRunningApplication?
     private var activationObserver: NSObjectProtocol?
     private var audioObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var sessionObserver: NSObjectProtocol?
+    private var activityToken: NSObjectProtocol?
+    private var activityRelease: DispatchWorkItem?
+    /// Monotonic timestamps (`systemUptime` seconds) for the latency traces in the log. Never content, only timings.
+    private var gestureAt: TimeInterval?
+    private var stopGestureAt: TimeInterval?
+    private var toggleAt: TimeInterval = 0
+    private var stopAt: TimeInterval = 0
+    private var pendingSession: FoundryStreamingSession?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
     private var modalVisible = false
     private var interruption: String?
@@ -80,7 +125,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var gesture = TapGesture()
     private var gestureMonitors: [Any] = []
     private var gestureTrusted = false
-    private var holdTimer: DispatchWorkItem?
+    private var holdTimer: DispatchSourceTimer?
     private var permissionTimer: Timer?
     private var startedAt = Date()
     /// `--self-test <seconds>`: record from the microphone, transcribe locally, log the text and quit. Never copies or pastes.
@@ -129,20 +174,39 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self?.previousApp = app
         }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wakeObserver = wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.cancelHoldTimer()
+            self.gesture.reset()
+            self.releaseActivitySoon()
+            self.resetWarmEngine()
+            self.prefetchFoundryToken()
+        }
+        sessionObserver = wsCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.cancelHoldTimer()
+            self.gesture.reset()
+            self.releaseActivitySoon()
+        }
         audioObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
             guard let self = self, let changed = note.object as? AVAudioEngine else { return }
             let isCurrent = changed === self.engine
             let running = isCurrent ? changed.isRunning : false
             trace("audio configuration changed (current: %d, recording: %d, starting: %d, running: %d)",
                   isCurrent ? 1 : 0, self.recording ? 1 : 0, self.starting ? 1 : 0, running ? 1 : 0)
-            guard isCurrent else { return }
-            if self.recording {
-                // macOS often posts this right after the input starts; only a stopped engine is a real interruption.
-                guard !running else { return }
-                self.interruption = "The microphone configuration changed."
-                self.stop()
-            } else if !self.starting {
-                self.teardownEngine()
+            if isCurrent {
+                if self.recording {
+                    // macOS often posts this right after the input starts; only a stopped engine is a real interruption.
+                    guard !running else { return }
+                    self.interruption = "The microphone configuration changed."
+                    self.stop()
+                } else if !self.starting {
+                    self.teardownEngine()
+                }
+            } else if !self.recording && !self.starting {
+                let pool = self.audioPool
+                self.audioQueue.async { if pool.owns(changed) { pool.clear() } }
             }
         }
         installDefaultInputListener()
@@ -150,7 +214,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         installMainMenu()
         wireModel()
         installGestureMonitors()
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.permissionTick() }
+        pill.prewarm(model)
+        prewarmEngine()
+        updatePermissionTimer()
+        prefetchFoundryToken()
+        if model.cleanupMode == .clarify { Clarifier.prewarm() }
         if let seconds = selfTestSeconds {
             // Record only once Phonon-2 is loaded; the readiness guard in toggle() would otherwise skip the test.
             guard LocalTranscriber.modelInstalled else { trace("self-test: Phonon-2 model missing"); NSApp.terminate(nil); return }
@@ -182,9 +250,42 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         model.onDownloadModel = { [weak self] in self?.downloadModel() }
         model.onTriggerChanged = { [weak self] in
             guard let self = self else { return }
+            self.cancelHoldTimer()
             self.gesture = TapGesture()
             if self.speechReady && !self.starting && !self.recording && !self.finishing { self.setState(self.readyHint) }
         }
+        model.onEngineChanged = { [weak self] in self?.prefetchFoundryToken() }
+        model.onCleanupModeChanged = { [weak self] in
+            if self?.model.cleanupMode == .clarify { Clarifier.prewarm() }
+        }
+    }
+
+    /// Warms the Azure CLI token cache while the Azure AI Foundry engine is selected, so the first dictation does not wait for
+    /// `az`. Nothing runs (and nothing touches Azure) with the default local engine.
+    private func prefetchFoundryToken() {
+        guard model.speechEngine == .foundry, FoundryConfig.resourceName(from: model.foundryResource) != nil else { return }
+        AzureCLI.prefetch(scope: FoundryConfig.isStreamingModel(model.foundryModel) ? AzureCLI.preferredRealtimeScope : AzureCLI.speechScope)
+    }
+
+    /// Keeps App Nap from delaying the hold timer and audio start while a gesture or dictation is in progress. Scoped to that
+    /// window only (not the whole app lifetime); `.userInitiatedAllowingIdleSystemSleep` never keeps the Mac awake.
+    private func holdActivity() {
+        activityRelease?.cancel(); activityRelease = nil
+        guard activityToken == nil else { return }
+        activityToken = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                              reason: "Dictation shortcut and recording")
+    }
+
+    /// Ends the activity a moment after the gesture or dictation is over (long enough to cover a pending double-tap).
+    private func releaseActivitySoon() {
+        activityRelease?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.starting, !self.recording, !self.finishing, !self.gesture.isPressed else { return }
+            self.activityRelease = nil
+            if let token = self.activityToken { ProcessInfo.processInfo.endActivity(token); self.activityToken = nil }
+        }
+        activityRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + gesture.maxGap + 0.25, execute: work)
     }
 
     /// The dictation session for a new recording: Phonon-2 locally, Azure AI Foundry Realtime WebSocket when
@@ -194,17 +295,32 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else {
             return DictationStream(transcriber: transcriber, collector: collector, cleaner: cleaner)
         }
-        let onFallback: (String) -> Void = { [weak self] reason in
-            guard let self = self else { return }
-            trace("foundry fallback: %@", reason)
-            if self.recording { self.foundryNote = " · Azure unavailable, using this Mac" }
-        }
         if FoundryConfig.isStreamingModel(model.foundryModel) {
             return FoundryStreamingSession(resource: resource, model: model.foundryModel, collector: collector,
-                                           cleaner: cleaner, fallback: transcriber, onFallback: onFallback)
+                                           cleaner: cleaner, fallback: transcriber, onFallback: foundryFallback)
         }
-        let engine = FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber, onFallback: onFallback)
+        let engine = FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber, onFallback: foundryFallback)
         return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner)
+    }
+
+    private var foundryFallback: (String) -> Void {
+        { [weak self] reason in
+            guard let self = self else { return }
+            trace("foundry fallback: %@", reason)
+            if self.recording || self.starting { self.foundryNote = " · Azure unavailable, using this Mac" }
+        }
+    }
+
+    /// With MAI-Transcribe-2-Streaming, the token fetch and WebSocket handshake start at the same moment as the audio engine
+    /// instead of after it, so the session is usually ready by the time audio flows. Other engines need no early work.
+    private func makeEarlySession() -> FoundryStreamingSession? {
+        guard model.speechEngine == .foundry, FoundryConfig.isStreamingModel(model.foundryModel),
+              let resource = FoundryConfig.resourceName(from: model.foundryResource) else { return nil }
+        let cleaner = Cleaner.make(mode: model.cleanupMode, customWords: model.customWords)
+        let session = FoundryStreamingSession(resource: resource, model: model.foundryModel, cleaner: cleaner,
+                                              fallback: transcriber, onFallback: foundryFallback)
+        session.beginHandshake()
+        return session
     }
 
     @objc private func openWindow() {
@@ -218,6 +334,18 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         model.refreshPermissions()
         // Global key monitors only deliver once Accessibility is granted; reinstall when it flips on.
         if model.axGranted != gestureTrusted { installGestureMonitors() }
+        updatePermissionTimer()
+    }
+
+    /// Polls every 2 s only while something is still missing (microphone, model, Accessibility); once all three are granted
+    /// the timer stops, so an idle SaySo does no periodic work. Places that can change a permission call this again.
+    private func updatePermissionTimer() {
+        let allGranted = model.micGranted && model.modelReady && model.axGranted
+        if allGranted {
+            permissionTimer?.invalidate(); permissionTimer = nil
+        } else if permissionTimer == nil {
+            permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.permissionTick() }
+        }
     }
 
     /// Watches modifier taps system-wide (passively — nothing is swallowed). Needs Accessibility.
@@ -231,44 +359,89 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] in self?.handleGesture($0); return $0 }) { gestureMonitors.append(m) }
     }
 
+    private func cancelHoldTimer() {
+        holdTimer?.cancel()
+        holdTimer = nil
+    }
+
+    /// Fires `holdDelay` after the key event itself (not after this handler ran), with a strict 5 ms leeway. Event timestamps,
+    /// `systemUptime` and `DispatchTime` all count the same monotonic clock, so the deadline and the check agree.
+    private func scheduleHoldTimer(downEventTime: TimeInterval) {
+        cancelHoldTimer()
+        let remaining = max(0, downEventTime + gesture.holdDelay - ProcessInfo.processInfo.systemUptime)
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        timer.schedule(deadline: .now() + remaining, leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.cancelHoldTimer()
+            if self.gesture.holdCheck(at: ProcessInfo.processInfo.systemUptime, active: self.starting || self.recording || self.finishing) == .start {
+                self.gestureAt = downEventTime + self.gesture.holdDelay
+                self.toggle()
+            }
+        }
+        holdTimer = timer
+        timer.resume()
+    }
+
+    private static func genericModifierFlag(forKeyCode code: UInt16) -> NSEvent.ModifierFlags? {
+        switch code {
+        case 54, 55: return .command
+        case 58, 61: return .option
+        case 56, 60: return .shift
+        case 59, 62: return .control
+        case 63: return .function
+        case 57: return .capsLock
+        default: return nil
+        }
+    }
+
     private func handleGesture(_ event: NSEvent) {
         let trigger = model.trigger
         guard trigger.isModifierGesture else { return }
+        let raw = event.modifierFlags.rawValue
         guard event.type == .flagsChanged, trigger.keyCodes.contains(event.keyCode) else {
-            holdTimer?.cancel()
+            // Releasing an unrelated modifier (e.g. lifting Shift after typing or Left ⌘ after ⌘Tab)
+            // must not wipe out a pending tap or cancel a Right ⌘ hold.
+            if event.type == .flagsChanged,
+               let otherFlag = Self.genericModifierFlag(forKeyCode: event.keyCode),
+               !ShortcutTrigger.isKeyDown(keyCode: event.keyCode, rawFlags: raw, genericFlagPresent: event.modifierFlags.contains(otherFlag)) {
+                return
+            }
+            cancelHoldTimer()
             if gesture.otherInput() == .cancel && (recording || starting) { cancel() }
             return
         }
         let flag: NSEvent.ModifierFlags = trigger == .fn ? .function : (trigger == .rightOption ? .option : .command)
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift, .function])
-        // Is THIS physical key down? The combined ⌘ flag stays set while the other ⌘ key is held.
-        let raw = event.modifierFlags.rawValue
-        func held(_ code: UInt16) -> Bool? {
-            guard let mask = ShortcutTrigger.deviceMask(forKeyCode: code) else { return nil }
-            return (raw & mask) != 0
-        }
-        let keyDown: Bool = held(event.keyCode) ?? flags.contains(flag)
+        let keyDown = ShortcutTrigger.isKeyDown(keyCode: event.keyCode, rawFlags: raw, genericFlagPresent: flags.contains(flag))
+        let eventTime = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
         if keyDown {
-            let otherSideHeld = trigger.keyCodes.contains { code in code != event.keyCode && held(code) == true }
+            let otherSideHeld = trigger.keyCodes.contains { code in
+                code != event.keyCode && ShortcutTrigger.isKeyDown(keyCode: code, rawFlags: raw, genericFlagPresent: flags.contains(flag))
+            }
             if flags.subtracting(flag).isEmpty && !otherSideHeld {
-                gesture.triggerDown(at: event.timestamp)
-                holdTimer?.cancel()
-                let check = DispatchWorkItem { [weak self] in
-                    guard let self = self else { return }
-                    if self.gesture.holdCheck(at: ProcessInfo.processInfo.systemUptime, active: self.starting || self.recording || self.finishing) == .start { self.toggle() }
+                let busy = starting || recording || finishing
+                holdActivity()
+                if gesture.triggerDown(at: eventTime, keyCode: event.keyCode, active: busy) == .start {
+                    cancelHoldTimer()
+                    if !busy { gestureAt = eventTime; toggle() }
+                } else if !busy {
+                    scheduleHoldTimer(downEventTime: eventTime)
                 }
-                holdTimer = check
-                DispatchQueue.main.asyncAfter(deadline: .now() + gesture.holdDelay, execute: check)
-            } else if gesture.otherInput() == .cancel && (recording || starting) { cancel() }
+            } else {
+                cancelHoldTimer()
+                if gesture.otherInput() == .cancel && (recording || starting) { cancel() }
+            }
             return
         }
-        holdTimer?.cancel()
-        switch gesture.triggerUp(at: event.timestamp, active: recording || starting) {
-        case .start where !starting && !recording && !finishing: toggle()
-        case .stop where recording: stop()
+        cancelHoldTimer()
+        switch gesture.triggerUp(at: eventTime, active: recording || starting) {
+        case .start where !starting && !recording && !finishing: gestureAt = eventTime; toggle()
+        case .stop where recording: stopGestureAt = eventTime; stop()
         case .stop where starting: cancel()
         default: break
         }
+        releaseActivitySoon()
     }
 
     /// Closing the window never quits: SaySo keeps listening for the shortcut in the background.
@@ -291,6 +464,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     @objc private func toggleIsolation() {
         UserDefaults.standard.set(!voiceIsolation, forKey: "voiceIsolation")
         isolationItem.state = voiceIsolation ? .on : .off
+        resetWarmEngine()
     }
 
     @objc private func toggleDock() {
@@ -361,7 +535,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             show("Microphone access is needed", "Enable SaySo in System Settings → Privacy & Security → Microphone, then reopen the app."); return
         }
-        model.refreshPermissions()
+        model.refreshPermissions(); updatePermissionTimer()
+        prewarmEngine()
         setState("Permissions ready · \(model.trigger.startHint) to dictate")
     }
 
@@ -370,10 +545,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     /// previous app, so the user never reached the switch. permissionTick() notices the grant within 2 s; no restart needed.
     @objc private func accessibility() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        guard !AXIsProcessTrustedWithOptions([key: true] as CFDictionary) else { model.refreshPermissions(); return }
+        guard !AXIsProcessTrustedWithOptions([key: true] as CFDictionary) else { model.refreshPermissions(); updatePermissionTimer(); return }
         if let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(pane)
         }
+        updatePermissionTimer()
         setState("Turn on SaySo in Privacy & Security › Accessibility")
     }
 
@@ -409,32 +585,89 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             if selfTestSeconds != nil { trace("self-test could not start recording"); NSApp.terminate(nil) }
         } else {
             teardownEngine()
+            resetWarmEngine()
         }
     }
 
     /// Abandons a hung or stale audio queue so the next toggle creates a fresh engine without blocking.
     private func abandonAudioQueue() {
         setupToken?.cancel(); setupToken = nil
-        audioQueue = DispatchQueue(label: "sayso.audio")
+        audioQueue = DispatchQueue(label: "sayso.audio", qos: .userInteractive)
+        audioPool = WarmAudioPool()
+    }
+
+    private static func buildAudioEngine(voiceIsolation: Bool) -> (AVAudioEngine, AVAudioInputNode) {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        if voiceIsolation {
+            // Removes audio this Mac is playing (music) from the mic and suppresses background noise.
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                if #available(macOS 14.0, *) {
+                    // Do not turn the user's music down while dictating.
+                    input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+                }
+            } catch { trace("voice processing unavailable: %@", error.localizedDescription) }
+        }
+        return (engine, input)
+    }
+
+    private func resetWarmEngine() {
+        let pool = audioPool
+        audioQueue.async { pool.clear() }
+        prewarmEngine()
+    }
+
+    /// Pre-creates and prepares one stopped AVAudioEngine off the main thread so the next dictation skips engine setup.
+    /// Never runs until Microphone permission is already authorized, so it never triggers an unsolicited prompt.
+    private func prewarmEngine() {
+        guard !recording, !starting,
+              hungSetups < Self.maxHungSetups,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        let queue = audioQueue
+        let pool = audioPool
+        let useVoiceIsolation = voiceIsolation
+        queue.async {
+            guard !pool.hasMatching(voiceIsolation: useVoiceIsolation) else { return }
+            let started = CFAbsoluteTimeGetCurrent()
+            let (newEngine, input) = Self.buildAudioEngine(voiceIsolation: useVoiceIsolation)
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0 && format.channelCount > 0 else { return }
+            newEngine.prepare()
+            pool.store(newEngine, input: input, voiceIsolation: useVoiceIsolation)
+            trace("audio engine prewarmed in %.0f ms (isolation: %d)", (CFAbsoluteTimeGetCurrent() - started) * 1000, useVoiceIsolation ? 1 : 0)
+        }
     }
 
     /// Stops and removes any active tap on the engine's own audio queue without blocking the main thread.
-    private func teardownEngine() {
+    /// When `keepWarm` is true (normal stop/cancel), re-prepares the stopped engine so the next start stays fast.
+    /// `drained` runs on the main queue once the engine is stopped and its tap removed (so every buffer the tap received is in
+    /// the collector), or immediately when there is no engine.
+    private func teardownEngine(keepWarm: Bool = false, drained: (() -> Void)? = nil) {
         let activeEngine = engine
         let activeInput = inputNode
         let activeQueue = engineQueue
+        let activePool = enginePool
+        let activeIsolation = engineVoiceIsolation
         let hadTap = tapInstalled
-        engine = nil; inputNode = nil; engineQueue = nil; tapInstalled = false
-        guard let activeEngine = activeEngine else { return }
+        engine = nil; inputNode = nil; engineQueue = nil; enginePool = nil; tapInstalled = false
+        guard let activeEngine = activeEngine else { drained?(); return }
         let queue = activeQueue ?? audioQueue
         queue.async {
             activeEngine.stop()
             if hadTap { activeInput?.removeTap(onBus: 0) }
+            if let drained = drained { DispatchQueue.main.async(execute: drained) }
+            if keepWarm, let activeInput = activeInput, let activePool = activePool {
+                activeEngine.prepare()
+                activePool.store(activeEngine, input: activeInput, voiceIsolation: activeIsolation)
+            }
         }
     }
 
     @objc fileprivate func toggle() {
+        let now = ProcessInfo.processInfo.systemUptime
         trace("toggle (recording: %d, starting: %d, finishing: %d, modal: %d)", recording ? 1 : 0, starting ? 1 : 0, finishing ? 1 : 0, modalVisible ? 1 : 0)
+        if let g = gestureAt { trace("timing: gesture→toggle %.1f ms", (now - g) * 1000); gestureAt = nil }
         guard !modalVisible else { return }
         if recording { stop(); return }
         guard !starting && !finishing else { return }
@@ -447,7 +680,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard LocalTranscriber.modelInstalled else {
             openWindow(); downloadModel(); return
         }
-        guard speechReady else {
+        // On a warm launch (compiled, signed model already on disk) recording may start while Phonon-2 is still loading: the
+        // first chunk simply waits on the transcriber's queue behind the load. Only a first-run compile blocks dictation.
+        guard speechReady || (speechLoading && warmLoad) else {
             if let reason = speechError {
                 show("Phonon-2 could not load", "\(reason)\n\nSaySo will try loading it again now.")
                 startPreload()
@@ -464,7 +699,17 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let useVoiceIsolation = voiceIsolation
         let token = SetupToken(); setupToken = token
         let queue = audioQueue
+        let pool = audioPool
+        toggleAt = now
+        let startedToggleAt = now
+        holdActivity()
+        // Show the pill and menu-bar indicator immediately (0 ms) so the shortcut feels instantaneous.
+        model.phase = .starting; pill.show(model)
+        setMenuBar(.recording, "0:00")
         setState("Starting microphone…")
+        foundryNote = ""
+        pendingSession?.cancel()
+        pendingSession = makeEarlySession()
         let startGuard = DispatchWorkItem { [weak self] in
             guard let self = self, self.starting, self.generation == id else { return }
             trace("audio engine setup timed out after %.1f s", Self.engineSetupTimeout)
@@ -483,63 +728,79 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         startTimeout = startGuard
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.engineSetupTimeout, execute: startGuard)
         queue.async { [weak self] in
-            let newEngine = AVAudioEngine()
-            let input = newEngine.inputNode
-            if token.isCancelled { trace("aborting stale audio engine setup"); return }
-            if useVoiceIsolation {
-                // Removes audio this Mac is playing (music) from the mic and suppresses background noise.
-                do {
-                    try input.setVoiceProcessingEnabled(true)
-                    if #available(macOS 14.0, *) {
-                        // Do not turn the user's music down while dictating.
-                        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-                    }
-                } catch { trace("voice processing unavailable: %@", error.localizedDescription) }
-            }
-            let format = input.outputFormat(forBus: 0)
-            trace("input format: %@ (isolation: %d)", format.description, input.isVoiceProcessingEnabled ? 1 : 0)
-            if token.isCancelled { trace("aborting stale audio engine setup"); return }
-            guard format.sampleRate > 0 && format.channelCount > 0, let buffer = AudioCollector(input: format) else {
-                DispatchQueue.main.async { self?.finishEngineSetup(id: id, queue: queue, result: .invalidFormat) }
-                return
-            }
-            input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] audio, _ in
-                // After stop or cancel, drop audio even if a teardown is stuck behind a hung queue.
-                guard !token.isCancelled else { return }
-                buffer.append(audio)
-                // Mic level for the pill's waveform: RMS of the first channel, mapped from -50…-10 dB to 0…1.
-                guard let samples = audio.floatChannelData?[0], audio.frameLength > 0 else { return }
-                var sum: Float = 0
-                for i in 0..<Int(audio.frameLength) { sum += samples[i] * samples[i] }
-                let db = 20 * log10(max(sqrt(sum / Float(audio.frameLength)), 1e-6))
-                let level = min(1, max(0, (db + 50) / 40))
-                DispatchQueue.main.async {
-                    guard let self = self, self.recording, self.generation == id else { return }
-                    self.model.level = level
+            /// Level updates for the pill are capped at ~25 Hz; the tap itself can fire 40+ times a second.
+            final class LevelThrottle { var last: UInt64 = 0 }
+            func tryStart(engine newEngine: AVAudioEngine, input: AVAudioInputNode, preprepared: Bool) -> EngineSetupResult {
+                if token.isCancelled { trace("aborting stale audio engine setup"); return .cancelled }
+                let format = input.outputFormat(forBus: 0)
+                trace("input format: %@ (isolation: %d, warm: %d)", format.description, input.isVoiceProcessingEnabled ? 1 : 0, preprepared ? 1 : 0)
+                if token.isCancelled { trace("aborting stale audio engine setup"); return .cancelled }
+                guard format.sampleRate > 0 && format.channelCount > 0, let buffer = AudioCollector(input: format) else {
+                    return .invalidFormat
                 }
+                let throttle = LevelThrottle()
+                input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] audio, _ in
+                    // After stop or cancel, drop audio even if a teardown is stuck behind a hung queue.
+                    guard !token.isCancelled else { return }
+                    buffer.append(audio)
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    guard nowNs &- throttle.last >= 40_000_000 else { return }
+                    throttle.last = nowNs
+                    // Mic level for the pill's waveform: RMS of the first channel, mapped from -50…-10 dB to 0…1.
+                    guard let samples = audio.floatChannelData?[0], audio.frameLength > 0 else { return }
+                    var sum: Float = 0
+                    for i in 0..<Int(audio.frameLength) { sum += samples[i] * samples[i] }
+                    let db = 20 * log10(max(sqrt(sum / Float(audio.frameLength)), 1e-6))
+                    let level = min(1, max(0, (db + 50) / 40))
+                    DispatchQueue.main.async {
+                        guard let self = self, self.recording, self.generation == id else { return }
+                        self.model.level = level
+                    }
+                }
+                do {
+                    if !preprepared { newEngine.prepare() }
+                    try newEngine.start()
+                } catch {
+                    newEngine.stop()
+                    input.removeTap(onBus: 0)
+                    return .failed(error)
+                }
+                if token.isCancelled {
+                    // Cancelled while starting: stop here instead of queueing a stop behind later work.
+                    trace("aborting stale audio engine setup after start")
+                    newEngine.stop(); input.removeTap(onBus: 0)
+                    return .cancelled
+                }
+                return .started(engine: newEngine, input: input, collector: buffer, warm: preprepared)
             }
-            do { newEngine.prepare(); try newEngine.start() }
-            catch {
-                newEngine.stop()
-                input.removeTap(onBus: 0)
-                DispatchQueue.main.async { self?.finishEngineSetup(id: id, queue: queue, result: .failed(error)) }
-                return
+
+            let setupResult: EngineSetupResult
+            if let (warmEngine, warmInput) = pool.take(voiceIsolation: useVoiceIsolation) {
+                let warmResult = tryStart(engine: warmEngine, input: warmInput, preprepared: true)
+                switch warmResult {
+                case .started, .cancelled:
+                    setupResult = warmResult
+                case .invalidFormat, .failed:
+                    // Warm engine went stale (e.g. silent hardware change); rebuild fresh once.
+                    trace("warm audio engine stale, retrying fresh")
+                    let (freshEngine, freshInput) = Self.buildAudioEngine(voiceIsolation: useVoiceIsolation)
+                    setupResult = tryStart(engine: freshEngine, input: freshInput, preprepared: false)
+                }
+            } else {
+                let (freshEngine, freshInput) = Self.buildAudioEngine(voiceIsolation: useVoiceIsolation)
+                setupResult = tryStart(engine: freshEngine, input: freshInput, preprepared: false)
             }
-            if token.isCancelled {
-                // Cancelled while starting: stop here instead of queueing a stop behind later work.
-                trace("aborting stale audio engine setup after start")
-                newEngine.stop(); input.removeTap(onBus: 0)
-                return
-            }
+            if case .cancelled = setupResult { return }
+            let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedToggleAt) * 1000
             DispatchQueue.main.async {
-                self?.finishEngineSetup(id: id, queue: queue, result: .started(engine: newEngine, input: input, collector: buffer))
+                self?.finishEngineSetup(id: id, queue: queue, pool: pool, voiceIsolation: useVoiceIsolation, elapsedMs: elapsedMs, result: setupResult)
             }
         }
     }
 
-    private func finishEngineSetup(id: UUID, queue: DispatchQueue, result: EngineSetupResult) {
+    private func finishEngineSetup(id: UUID, queue: DispatchQueue, pool: WarmAudioPool, voiceIsolation: Bool, elapsedMs: Double, result: EngineSetupResult) {
         guard starting, generation == id else {
-            if case .started(let lateEngine, let lateInput, _) = result {
+            if case .started(let lateEngine, let lateInput, _, _) = result {
                 trace("discarding late audio engine setup")
                 queue.async {
                     lateEngine.stop()
@@ -551,6 +812,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         startTimeout?.cancel(); startTimeout = nil
         starting = false
         switch result {
+        case .cancelled:
+            cleanup()
+            setState(readyHint)
         case .invalidFormat:
             cleanup()
             setState(readyHint)
@@ -561,7 +825,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             setState(readyHint)
             if selfTestSeconds != nil { trace("self-test could not start recording"); NSApp.terminate(nil); return }
             show("Could not start recording", error.localizedDescription)
-        case .started(let startedEngine, let startedInput, let buffer):
+        case .started(let startedEngine, let startedInput, let buffer, let warm):
             // A configuration change can stop the engine before this result reaches main; don't record silence.
             guard startedEngine.isRunning else {
                 trace("audio engine stopped during setup")
@@ -571,14 +835,23 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                 if selfTestSeconds != nil { trace("self-test could not start recording"); NSApp.terminate(nil) }
                 return
             }
+            trace("timing: toggle→engine.start %.1f ms · toggle→listening %.1f ms (warm engine: %d, model loaded: %d)", elapsedMs,
+                  (ProcessInfo.processInfo.systemUptime - toggleAt) * 1000, warm ? 1 : 0, speechReady ? 1 : 0)
             hungSetups = 0
             engine = startedEngine
             inputNode = startedInput
             engineQueue = queue
+            enginePool = pool
+            engineVoiceIsolation = voiceIsolation
             tapInstalled = true
             collector = buffer
-            stream?.cancel(); stream = makeSession(collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
-            wordsCaptured = 0; foundryNote = ""
+            stream?.cancel()
+            if let early = pendingSession {
+                early.attach(buffer); stream = early; pendingSession = nil
+            } else {
+                stream = makeSession(collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
+            }
+            wordsCaptured = 0
             stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
             stream?.start()
             recording = true; finishing = false; startedAt = Date()
@@ -600,43 +873,67 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private func stop() {
         guard recording else { return }
         recording = false; finishing = true
+        stopAt = ProcessInfo.processInfo.systemUptime
+        if let g = stopGestureAt { trace("timing: gesture→stop %.1f ms", (stopAt - g) * 1000); stopGestureAt = nil }
         timeout?.cancel(); timeout = nil
-        teardownEngine()
         setState("Transcribing on this Mac…"); setMenuBar(.transcribing)
         model.phase = .finishing
         let id = generation
         collector = nil
-        setupToken?.cancel(); setupToken = nil
+        // Drain before finishing: stop the engine and remove the tap on its audio queue first, so the buffers already captured
+        // (the last words) reach the collector before the session reads its tail. Only then is late audio dropped. If the queue
+        // is stuck, finish anyway after a short grace period with whatever was captured.
+        let token = setupToken; setupToken = nil
+        var finished = false
+        let finishOnce: () -> Void = { [weak self] in
+            guard !finished else { return }
+            finished = true
+            token?.cancel()
+            self?.finishSession(id: id)
+        }
+        teardownEngine(keepWarm: interruption == nil, drained: finishOnce)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if !finished { trace("audio drain timed out; finishing with captured audio") }
+            finishOnce()
+        }
+    }
+
+    private func finishSession(id: UUID) {
+        guard generation == id, finishing else { return }
+        trace("timing: stop→drained %.1f ms", (ProcessInfo.processInfo.systemUptime - stopAt) * 1000)
         guard let current = stream else { complete(id: id, error: nil); return }
-        let stoppedAt = Date()
         current.finish { [weak self] text, error in
             guard let self = self else { return }
-            trace("stop-to-text %.2f s", Date().timeIntervalSince(stoppedAt))
+            trace("timing: stop→text %.1f ms", (ProcessInfo.processInfo.systemUptime - self.stopAt) * 1000)
             self.transcript = text
             self.complete(id: id, error: error?.localizedDescription)
         }
     }
 
-    private func cleanup() {
+    private func cleanup(keepWarm: Bool = false) {
         startTimeout?.cancel(); startTimeout = nil
         timeout?.cancel(); timeout = nil
         setupToken?.cancel(); setupToken = nil
-        teardownEngine()
+        teardownEngine(keepWarm: keepWarm)
         collector = nil
         stream?.cancel(); stream = nil
+        pendingSession?.cancel(); pendingSession = nil
         progressTimer?.invalidate(); progressTimer = nil
         starting = false; recording = false; finishing = false
         toggleItem.title = "Start dictation"; setMenuBar(.idle)
         model.phase = .idle; model.level = 0; pill.hide()
+        releaseActivitySoon()
     }
 
     /// ✕ in the pill: discard everything, paste nothing.
     private func cancel() {
         guard starting || recording || finishing else { return }
-        if starting { abandonAudioQueue() }
-        generation = UUID(); cleanup()
+        let wasStarting = starting
+        if wasStarting { abandonAudioQueue() }
+        generation = UUID(); cleanup(keepWarm: !wasStarting)
         Draft.clear()
         setState("Cancelled · nothing pasted")
+        if wasStarting { prewarmEngine() }
     }
 
     private func complete(id: UUID, error: String?) {
@@ -686,6 +983,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         down.flags = .maskCommand; up.flags = .maskCommand
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
         trace("paste: posted Cmd-V")
+        trace("timing: stop→Cmd-V %.1f ms", (ProcessInfo.processInfo.systemUptime - stopAt) * 1000)
         setState("Paste requested · copy last transcript if needed")
     }
 
@@ -732,7 +1030,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }, completion: { [weak self] error in
             guard let self = self else { return }
             self.model.downloadProgress = nil
-            self.model.refreshPermissions()
+            self.model.refreshPermissions(); self.updatePermissionTimer()
             if let error = error { self.show("Model download failed", error.localizedDescription); self.setState("Phonon-2 model missing"); return }
             self.startPreload()
         })
@@ -744,16 +1042,23 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         guard !speechLoading && !speechReady else { return }
         if Draft.load() != nil { trace("an unfinished dictation can be recovered from the menu") }
         speechLoading = true; speechError = nil
-        setState("Preparing Phonon-2… (first run takes a few minutes)")
+        // A compiled, signed copy on disk means this is not the first run: the load is still fully verified, but dictation can
+        // start right away (see toggle()). Only a first-run compile keeps the "preparing" message and blocks recording.
+        warmLoad = ModelCache.hasCompiledCopy
+        let warm = warmLoad
+        setState(warm ? readyHint : "Preparing Phonon-2… (first run takes a few minutes)")
+        let loadStart = ProcessInfo.processInfo.systemUptime
         transcriber.preload(progress: { [weak self] text in
             guard let self = self, !self.starting && !self.recording && !self.finishing else { return }
+            if warm && !text.contains("a few minutes") { return }
             self.setState(text)
         }) { [weak self] error in
             guard let self = self else { return }
+            trace("timing: Phonon-2 ready in %.1f ms (warm: %d, ok: %d)", (ProcessInfo.processInfo.systemUptime - loadStart) * 1000, warm ? 1 : 0, error == nil ? 1 : 0)
             self.speechLoading = false
             self.speechReady = error == nil
             self.speechError = error?.localizedDescription
-            self.model.refreshPermissions()
+            self.model.refreshPermissions(); self.updatePermissionTimer()
             done?(error)
             guard !self.recording && !self.finishing && !self.starting else { return }
             if let error = error {
@@ -774,10 +1079,15 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
     func applicationWillTerminate(_ notification: Notification) {
-        generation = UUID(); cleanup()
+        cancelHoldTimer()
+        generation = UUID(); cleanup(keepWarm: false)
+        if let token = activityToken { ProcessInfo.processInfo.endActivity(token); activityToken = nil }
         if let hotKey = hotKey { UnregisterEventHotKey(hotKey) }
         if let handler = handler { RemoveEventHandler(handler) }
-        if let observer = activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        if let observer = activationObserver { wsCenter.removeObserver(observer) }
+        if let observer = wakeObserver { wsCenter.removeObserver(observer) }
+        if let observer = sessionObserver { wsCenter.removeObserver(observer) }
         if let observer = audioObserver { NotificationCenter.default.removeObserver(observer) }
         removeDefaultInputListener()
         gestureMonitors.forEach(NSEvent.removeMonitor)
@@ -786,6 +1096,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 }
 
 private let traceLock = NSLock()
+
+/// Monotonic milliseconds (the clock NSEvent timestamps use), for the latency traces.
+func uptimeMs() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
 
 /// Diagnostics (never transcript text, except in --self-test) to ~/Library/Logs/Sayso.log and stderr.
 func trace(_ format: String, _ args: CVarArg...) {
@@ -852,7 +1165,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), CommandLine.arg
         // Same 2-hour ceiling as dictation. Phonon reads the file in 10 s windows rather than all at once.
         let file = try FileSource.open(url)
         guard Double(file.length) / file.processingFormat.sampleRate <= DictationApp.maxSessionSeconds else { throw NSError(domain: "Sayso", code: 5, userInfo: [NSLocalizedDescriptionKey: "Audio longer than 2 hours is not supported."]) }
-        try LocalTranscriber.verifyInstall(); try ModelCache.ensureSigned()
+        try LocalTranscriber.verifyAndSign()
         print(try Transcriber(bundle: LocalTranscriber.modelURL).transcribe(url: url).text); exit(0)
     } catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1) }
 }

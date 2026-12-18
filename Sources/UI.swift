@@ -7,7 +7,7 @@ import SwiftUI
 /// UI state shared by the menu, the home window and the recording pill.
 /// Stores settings and word/time counters only — never transcripts.
 final class AppModel: ObservableObject {
-    enum Phase { case idle, listening, finishing }
+    enum Phase { case idle, starting, listening, finishing }
 
     @Published var phase: Phase = .idle
     @Published var level: Float = 0
@@ -16,11 +16,11 @@ final class AppModel: ObservableObject {
     @Published var modelReady = false
     @Published var axGranted = false
     @Published var trigger: ShortcutTrigger { didSet { save(trigger.rawValue, "trigger") } }
-    @Published var cleanupMode: CleanupMode { didSet { save(cleanupMode.rawValue, "cleanupMode") } }
+    @Published var cleanupMode: CleanupMode { didSet { save(cleanupMode.rawValue, "cleanupMode"); onCleanupModeChanged() } }
     @Published var customWords: String { didSet { save(customWords, "customWords") } }
-    @Published var speechEngine: SpeechEngineChoice { didSet { save(speechEngine.rawValue, "speechEngine") } }
+    @Published var speechEngine: SpeechEngineChoice { didSet { save(speechEngine.rawValue, "speechEngine"); onEngineChanged() } }
     @Published var foundryResource: String { didSet { save(foundryResource, "foundryResource") } }
-    @Published var foundryModel: String { didSet { save(foundryModel, "foundryModel") } }
+    @Published var foundryModel: String { didSet { save(foundryModel, "foundryModel"); onEngineChanged() } }
     @Published private(set) var totalWords: Int
     @Published private(set) var totalSeconds: Double
     @Published private(set) var streak: Int
@@ -37,6 +37,8 @@ final class AppModel: ObservableObject {
     var onDownloadModel: () -> Void = {}
     @Published var downloadProgress: Double?
     var onTriggerChanged: () -> Void = {}
+    var onEngineChanged: () -> Void = {}
+    var onCleanupModeChanged: () -> Void = {}
 
     init(persist: Bool = true) {
         let d = UserDefaults.standard
@@ -57,9 +59,12 @@ final class AppModel: ObservableObject {
     var userFirstName: String { NSFullUserName().split(separator: " ").first.map(String.init) ?? "" }
 
     func refreshPermissions() {
-        micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        modelReady = LocalTranscriber.modelInstalled
-        axGranted = AXIsProcessTrusted()
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let model = LocalTranscriber.modelInstalled
+        let ax = AXIsProcessTrusted()
+        if micGranted != mic { micGranted = mic }
+        if modelReady != model { modelReady = model }
+        if axGranted != ax { axGranted = ax }
     }
 
     /// Counts only. `seconds` is how long the microphone was open.
@@ -702,6 +707,11 @@ private final class ClickThroughHost<V: View>: NSHostingView<V> {
 final class PillController {
     private var panel: NSPanel?
 
+    /// Builds the panel and SwiftUI host ahead of time so the first dictation pops up without layout lag.
+    func prewarm(_ model: AppModel) {
+        if panel == nil { panel = make(model) }
+    }
+
     func show(_ model: AppModel) {
         let panel = self.panel ?? make(model)
         self.panel = panel
@@ -717,7 +727,7 @@ final class PillController {
     func hide() { panel?.orderOut(nil) }
 
     private func make(_ model: AppModel) -> NSPanel {
-        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 170, height: 52), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
