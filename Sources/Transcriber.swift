@@ -155,7 +155,9 @@ final class LocalTranscriber: SpeechEngine {
     }
 }
 
-/// Converts microphone buffers to the 16 kHz mono float audio Phonon-2 expects.
+/// Converts microphone buffers to the 16 kHz mono float audio Phonon-2 expects. With `highPass`, the audio also goes through
+/// `AudioPrep.HighPass` as it arrives. Either way the collector keeps the energy of every 30 ms frame (see `AudioPrep`), so
+/// sessions can find pauses and speech without scanning the audio again.
 final class AudioCollector {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private let converter: AVAudioConverter
@@ -163,12 +165,16 @@ final class AudioCollector {
     private let lock = NSLock()
     private var samples: [Float] = []
     private var base = 0   // absolute index of samples[0]; audio before it was transcribed and dropped
+    private var filter: AudioPrep.HighPass?
+    private var frameEnergies: [Float] = []
+    private var energyBase = 0   // absolute frame index of frameEnergies[0]
 
     /// Uses only channel 0: with voice processing on, macOS delivers several channels and the cleaned voice is the first.
-    init?(input: AVAudioFormat) {
+    init?(input: AVAudioFormat, highPass: Bool = false) {
         guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: input.sampleRate, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: mono, to: AudioCollector.format) else { return nil }
         self.mono = mono; self.converter = converter
+        filter = highPass ? AudioPrep.HighPass() : nil
     }
 
     func append(_ input: AVAudioPCMBuffer) {
@@ -185,7 +191,23 @@ final class AudioCollector {
             fed = true; status.pointee = .haveData; return buffer
         }
         guard error == nil, let data = out.floatChannelData?[0] else { return }
-        lock.lock(); samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(out.frameLength))); lock.unlock()
+        store(Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength))))
+    }
+
+    private func store(_ more: [Float]) {
+        lock.lock(); defer { lock.unlock() }
+        var more = more
+        filter?.process(&more)
+        samples.append(contentsOf: more)
+        let size = AudioPrep.frameSamples
+        var frame = energyBase + frameEnergies.count
+        while (frame + 1) * size <= base + samples.count {
+            let lo = frame * size - base
+            var sum: Float = 0
+            for i in lo..<(lo + size) { sum += samples[i] * samples[i] }
+            frameEnergies.append((sum / Float(size)).squareRoot())
+            frame += 1
+        }
     }
 
     /// Total samples recorded since the start, including ones already dropped.
@@ -195,14 +217,27 @@ final class AudioCollector {
         lock.lock(); defer { lock.unlock() }
         return Array(samples[(range.lowerBound - base)..<(range.upperBound - base)])
     }
+    /// RMS of the complete 30 ms frames inside `range` (absolute sample indices; frame aligned at the start). Only frames at
+    /// or after the last `discard(before:)` are still held.
+    func energies(_ range: Range<Int>) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        let size = AudioPrep.frameSamples
+        let lo = max(range.lowerBound / size, energyBase), hi = min(range.upperBound / size, energyBase + frameEnergies.count)
+        return lo < hi ? Array(frameEnergies[(lo - energyBase)..<(hi - energyBase)]) : []
+    }
     /// Drops audio that has already been handed to the model, so memory stays flat however long the dictation runs.
     func discard(before index: Int) {
         lock.lock(); defer { lock.unlock() }
         let n = min(max(0, index - base), samples.count)
         samples.removeFirst(n); base += n
+        let size = AudioPrep.frameSamples
+        let drop = min(frameEnergies.count, max(0, base / size - energyBase))
+        frameEnergies.removeFirst(drop); energyBase += drop
+        // Frames are only measured from audio still held: skip a frame cut in half by the discard.
+        if frameEnergies.isEmpty { energyBase = max(energyBase, (base + size - 1) / size) }
     }
     /// Test hook: appends samples that are already 16 kHz mono.
-    func append(samples more: ArraySlice<Float>) { lock.lock(); samples.append(contentsOf: more); lock.unlock() }
+    func append(samples more: ArraySlice<Float>) { store(Array(more)) }
 }
 
 /// The only network access SaySo makes: the model download, started by an explicit click. The session refuses any request or
@@ -245,23 +280,37 @@ enum Draft {
     static func clear() { try? FileManager.default.removeItem(at: url) }
 }
 
-/// Per-chunk cleanup. `prepare` (Off: unchanged, Tidy/Clarify: tidied) and `finish` (custom words) are instant, so every chunk is
-/// usable at once. `refine` (Clarify only) is slow and best-effort: the stream swaps its result in when it arrives in time.
+/// Per-chunk cleanup. `prepare` (Off: unchanged, Tidy/Clarify: tidied and, optionally, spoken corrections applied) and `finish`
+/// (custom words) are instant, so every chunk is usable at once. `refine` (Clarify only) is slow and best-effort: it takes the
+/// prepared text and returns the final text (custom words included), and the stream swaps it in when it arrives in time.
 struct Cleaner {
     let prepare: (String) -> String
     let finish: (String) -> String
     let refine: ((String, @escaping (String?) -> Void) -> Void)?
+    /// Joins the finished chunks (Tidy and Clarify fix capitals at chunk boundaries; Off pastes them as heard).
+    var join: ([String]) -> String = { $0.filter { !$0.isEmpty }.joined(separator: " ") }
+    /// How long after you stop the session waits for `refine` before pasting.
+    var refineWait: Double = 0
+    /// Called when recording stops, so `refine` knows its deadline.
+    var stopped: () -> Void = {}
 
     static let none = Cleaner(prepare: { $0 }, finish: { $0 }, refine: nil)
 
-    static func make(mode: CleanupMode, customWords: String) -> Cleaner {
+    static func make(mode: CleanupMode, customWords: String, fixCorrections: Bool = true, clarifyWait: Double = 2) -> Cleaner {
         let custom: (String) -> String = { TextCleanup.applyCustomWords($0, rules: customWords) }
+        let tidy: (String) -> String = fixCorrections ? { TextCleanup.corrections(TextCleanup.tidy($0)) } : TextCleanup.tidy
         switch mode {
         case .off: return Cleaner(prepare: { $0 }, finish: custom, refine: nil)
-        case .tidy: return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: nil)
+        case .tidy: return Cleaner(prepare: tidy, finish: custom, refine: nil, join: TextCleanup.join)
         case .clarify:
-            Clarifier.prewarm()
-            return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: { Clarifier.clarify($0, completion: $1) })
+            let job = ClarifyJob(customWords: customWords)
+            Clarifier.prewarm(job)
+            // Custom words go in before the rewrite, so the model sees "SaySo" rather than "say so", and again after it in case
+            // the model undid one, unless a rule would expand a second time ("deck => deck slides").
+            let after: (String) -> String = TextCleanup.customWordsIdempotent(customWords) ? custom : { $0 }
+            return Cleaner(prepare: tidy, finish: custom, refine: { base, done in
+                Clarifier.clarify(custom(base), job: job) { better in done(better.map(after)) }
+            }, join: TextCleanup.join, refineWait: clarifyWait, stopped: { job.stop(wait: clarifyWait) })
         }
     }
 }
@@ -274,18 +323,21 @@ protocol DictationSession: AnyObject {
     func cancel()
 }
 
-/// Transcribes a dictation while it is still being recorded. Every two seconds, audio beyond 35 s past the last cut is split at
-/// pauses with Phonon's own long-audio rule (cuts in the longest quiet run 25–35 s after the previous cut) and each finished chunk
-/// is transcribed in the background. Stopping then only transcribes the tail (at most ~37 s), so the wait after you stop stays
-/// about the same for a 20-second note and a 10-minute one. All methods run on the main thread.
+/// Transcribes a dictation while it is still being recorded. With audio preparation on (`AudioPrep.Options.enabled`), every half
+/// second the pending audio is checked for a pause 12–30 s after the last cut; each finished chunk has its silence trimmed and
+/// its level evened out (see `AudioPrep`) and is transcribed in the background. Without it, every two seconds audio beyond 35 s
+/// past the last cut is split with Phonon's own long-audio rule (cuts in the longest quiet run 25–35 s after the previous cut).
+/// Stopping then only transcribes the tail, so the wait after you stop stays about the same for a 20-second note and a
+/// 10-minute one. All methods run on the main thread.
 final class DictationStream: DictationSession {
     private let transcriber: SpeechEngine
     private let collector: AudioCollector
     private let cleaner: Cleaner
+    private let prep: AudioPrep.Options
+    static let minChunkSeconds = 12.0, maxChunkSeconds = 30.0
     private var refining: Set<Int> = []     // chunks Clarify is still rewriting
-    private var refineCutoff = false        // set a few seconds after stop: from then on, unrefined chunks keep their Tidy text
-    static let refineGraceSeconds = 4.0
-    private var committed = 0               // samples already handed to the model
+    private var refineCutoff = false        // set `cleaner.refineWait` after stop: from then on, unrefined chunks keep their Tidy text
+    private var committed = 0               // samples already handed to the model (frame aligned while recording)
     private var submitted = 0, received = 0
     private var texts: [Int: String] = [:]
     private var firstError: Error?
@@ -297,17 +349,43 @@ final class DictationStream: DictationSession {
     private static let rate = 16_000, tickSeconds = 2.0
 
     /// Each chunk is cleaned the moment its transcript arrives (see `Cleaner`). Clarify refinements may still be running when you
-    /// stop; the stream waits at most `refineGraceSeconds` for them, so the wait after stopping stays short and predictable.
-    init(transcriber: SpeechEngine, collector: AudioCollector, cleaner: Cleaner = .none) {
-        self.transcriber = transcriber; self.collector = collector; self.cleaner = cleaner
+    /// stop; the stream waits at most `cleaner.refineWait` for them, so the wait after stopping stays short and predictable.
+    init(transcriber: SpeechEngine, collector: AudioCollector, cleaner: Cleaner = .none, prep: AudioPrep.Options = .off) {
+        self.transcriber = transcriber; self.collector = collector; self.cleaner = cleaner; self.prep = prep
     }
 
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: Self.tickSeconds, repeats: true) { [weak self] _ in self?.cutFinishedChunks() }
+        timer = Timer.scheduledTimer(withTimeInterval: prep.enabled ? 0.5 : Self.tickSeconds, repeats: true) { [weak self] _ in self?.cutFinishedChunks() }
     }
 
-    /// Chunks that are final: every Segmenter window except the last, once more than 35 s is pending.
+    /// Where the next chunk ends (samples after `committed`), or nil while no pause has come up yet.
+    private func nextCut() -> Int? {
+        AudioPrep.planCut(collector.energies(committed..<collector.count), minSeconds: Self.minChunkSeconds, maxSeconds: Self.maxChunkSeconds)
+    }
+
+    /// Hands `length` samples after `committed` to the model and drops them from the collector.
+    private func take(_ length: Int) {
+        let end = committed + length
+        let chunk = collector.slice(committed..<end), energies = collector.energies(committed..<end)
+        committed = end; collector.discard(before: committed)
+        submitPrepared(chunk[...], energies: energies)
+    }
+
+    private func submitPrepared(_ chunk: ArraySlice<Float>, energies: [Float]?) {
+        guard let audio = AudioPrep.prepare(chunk, energies: energies, options: prep) else {
+            trace("dictation stream: skipped %.1f s without speech", Double(chunk.count) / Double(Self.rate)); return
+        }
+        trace("dictation stream: chunk %.1f s -> %.1f s", Double(chunk.count) / Double(Self.rate), Double(audio.count) / Double(Self.rate))
+        submit(audio[...])
+    }
+
+    /// Chunks that are final. Prepared audio: every pause-aligned chunk so far. Otherwise every Segmenter window except the
+    /// last, once more than 35 s is pending.
     private func cutFinishedChunks() {
+        if prep.enabled {
+            while let cut = nextCut() { take(cut) }
+            return
+        }
         let n = collector.count
         guard n - committed > Int(Segmenter.singleShotMaxS) * Self.rate else { return }
         let pending = collector.slice(committed..<n)
@@ -330,7 +408,7 @@ final class DictationStream: DictationSession {
                     self.refining.insert(index)
                     refine(base) { better in
                         guard !self.cancelled, self.refining.remove(index) != nil else { return }
-                        if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                        if let better = better { self.texts[index] = better; self.checkpoint() }
                         self.deliverIfDone()
                     }
                 }
@@ -346,7 +424,7 @@ final class DictationStream: DictationSession {
         }
     }
 
-    private var joined: String { (0..<submitted).compactMap { texts[$0] }.filter { !$0.isEmpty }.joined(separator: " ") }
+    private var joined: String { cleaner.join((0..<submitted).compactMap { texts[$0] }) }
 
     /// Saves the transcript so far (see `Draft`) and reports progress, so a crash mid-dictation loses at most one chunk.
     private func checkpoint() {
@@ -361,13 +439,17 @@ final class DictationStream: DictationSession {
         timer?.invalidate(); timer = nil
         let n = collector.count
         trace("dictation stream: %d samples, %d chunks already sent", n, submitted)
-        if n >= 8_000 {
+        if n >= 8_000 && prep.enabled {
+            while n - committed > Int(Self.maxChunkSeconds) * Self.rate, let cut = nextCut() { take(cut) }
+            if n > committed { submitPrepared(collector.slice(committed..<n)[...], energies: nil) }
+        } else if n >= 8_000 {
             let tail = collector.slice(committed..<n)
             if !tail.isEmpty { for w in Segmenter.plan(tail) { submit(tail[w.0..<w.1]) } }
         }
         committed = n; collector.discard(before: n); done = completion
+        cleaner.stopped()
         if cleaner.refine != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.refineGraceSeconds) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + cleaner.refineWait) {
                 guard !self.cancelled else { return }
                 self.refineCutoff = true
                 if !self.refining.isEmpty { trace("clarify: %d chunks kept their Tidy text", self.refining.count) }
