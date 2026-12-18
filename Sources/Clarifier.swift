@@ -187,7 +187,8 @@ enum Clarifier {
                 if let better = verdict.text { out.append(better); changed = changed || better != piece }
                 else { trace("clarify rejected a piece: %@", verdict.reason); out.append(piece) }
             case .failed(let error):
-                trace("clarify skipped a piece: %@", "\(error)"); out.append(piece)
+                // Type and code only: a model error's description can quote the dictated text, which must never reach the log.
+                trace("clarify skipped a piece: %@ %d", String(describing: type(of: error)), (error as NSError).code); out.append(piece)
             case .missedDeadline:
                 // Cancelled mid-answer: the session may still be busy, so the rest of this chunk keeps its Tidy text.
                 trace("clarify: piece cancelled at the deadline"); session = nil; out.append(piece)

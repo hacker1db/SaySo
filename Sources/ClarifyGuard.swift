@@ -127,7 +127,7 @@ enum ClarifyGuard {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The rewrite to use, or nil to keep the input, with the reason. Rejects a rewrite that is empty, much shorter or longer,
+    /// The rewrite to use, or nil to keep the input, with the reason (counts and categories only, never dictated words). Rejects a rewrite that is empty, much shorter or longer,
     /// reads like an assistant's reply, changes or drops a number or a name, or shares too few words with the input.
     static func verdict(_ reply: String, for input: String) -> (text: String?, reason: String) {
         let out = clean(reply)
@@ -140,8 +140,8 @@ enum ClarifyGuard {
         if starts(out) && !starts(input) { return (nil, "assistant preamble") }
         if digits(out) != digits(input) { return (nil, "numbers changed") }
         let outText = " " + TextCleanup.replace(out, "[^\\p{L}\\p{N}'’]+", " ") + " "
-        if let missing = names(input).first(where: { !outText.contains(" \($0) ") && !outText.contains(" \($0)'s ") && !outText.contains(" \($0)’s ") }) {
-            return (nil, "dropped \(missing)")
+        if names(input).contains(where: { !outText.contains(" \($0) ") && !outText.contains(" \($0)'s ") && !outText.contains(" \($0)’s ") }) {
+            return (nil, "dropped a name")   // never the name: reasons go to the log, transcripts must not
         }
         let sim = similarity(input, out)
         if sim < minSimilarity { return (nil, String(format: "similarity %.2f", sim)) }
