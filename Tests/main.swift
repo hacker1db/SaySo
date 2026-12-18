@@ -1,8 +1,9 @@
 // Assert-based self-check for the tap gesture (top-level code, so it must be main.swift). Run scripts/test.sh.
 import Foundation
 
+var failures = 0
 func check(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
-    if !condition() { print("FAIL line \(line): \(message)"); exit(1) }
+    if !condition() { print("FAIL line \(line): \(message)"); failures += 1 }
 }
 
 var g = TapGesture()
@@ -106,8 +107,172 @@ check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"error\",\"error\":{\"co
 check(FoundryConfig.transcript(fromResponse: Data("{\"durationMilliseconds\":900,\"combinedPhrases\":[{\"text\":\"Hello there.\"}],\"phrases\":[]}".utf8)) == "Hello there.", "combinedPhrases text")
 check(FoundryConfig.errorReason(status: 403, body: Data()).contains("Speech User"), "403 explains the role")
 check(FoundryConfig.errorReason(status: 403, body: Data(), streaming: true).contains("Azure AI User"), "403 streaming explains Azure AI User role")
-print("ShortcutTests: all checks passed")
 
 check(DictationStatistics.savedSeconds(words: 0, seconds: 0) == 0, "empty stats")
 check(DictationStatistics.savedSeconds(words: 120, seconds: 60) == 120, "savings versus 40 wpm")
 check(DictationStatistics.savedSeconds(words: 40, seconds: 120) == 0, "no negative savings")
+
+// MARK: Tidy edge cases
+func tidyIs(_ input: String, _ expected: String, line: Int = #line) {
+    let got = TextCleanup.tidy(input)
+    check(got == expected, "tidy(\"\(input)\") = \"\(got)\", expected \"\(expected)\"", line: line)
+}
+tidyIs("The ER is busy tonight.", "The ER is busy tonight.")
+tidyIs("Um, ER doctors are busy.", "ER doctors are busy.")
+tidyIs("It is 5 mm wide.", "It is 5 mm wide.")
+tidyIs("The 3 hm reading is fine.", "The 3 hm reading is fine.")
+tidyIs("mm, that sounds good.", "That sounds good.")
+tidyIs("Hm, let me think.", "Let me think.")
+tidyIs("Uh-huh, that works.", "Uh-huh, that works.")
+tidyIs("Mhm, sure.", "Mhm, sure.")
+tidyIs("mm-hmm, okay.", "Mm-hmm, okay.")
+tidyIs("Is it, um?", "Is it?")
+tidyIs("We did it, uh!", "We did it!")
+tidyIs("I think — uh — we should go.", "I think — we should go.")
+tidyIs("We went, uh. Then we left.", "We went. Then we left.")
+tidyIs("It works. Works for me.", "It works. Works for me.")
+tidyIs("I know that that is true.", "I know that that is true.")
+tidyIs("We had had enough.", "We had had enough.")
+tidyIs("What it is is a bug.", "What it is is a bug.")
+tidyIs("It was very very good.", "It was very very good.")
+tidyIs("No no no, not that one.", "No no no, not that one.")
+tidyIs("Bye bye for now.", "Bye bye for now.")
+tidyIs("Ha ha, very funny.", "Ha ha, very funny.")
+tidyIs("We visited Walla Walla last year.", "We visited Walla Walla last year.")
+tidyIs("She sang New York, New York all night.", "She sang New York, New York all night.")
+tidyIs("I I think so.", "I think so.")
+tidyIs("The the plan is fine.", "The plan is fine.")
+tidyIs("Visit example.com for more.", "Visit example.com for more.")
+tidyIs("Use a tool, e.g. a hammer.", "Use a tool, e.g. a hammer.")
+tidyIs("Ask Dr. Smith first.", "Ask Dr. Smith first.")
+tidyIs("it works. so we ship it! really? yes.", "It works. So we ship it! Really? Yes.")
+tidyIs("He said \"done.\" then left.", "He said \"done.\" Then left.")
+check(TextCleanup.join(["I went to the store", "And then we left."]) == "I went to the store and then we left.", "join lowers a chunk-start capital mid-sentence: \(TextCleanup.join(["I went to the store", "And then we left."]))")
+check(TextCleanup.join(["It works.", "And then we left."]) == "It works. And then we left.", "join keeps capitals after a sentence end")
+check(TextCleanup.join(["We met in", "Paris in spring."]) == "We met in Paris in spring.", "join keeps names")
+check(TextCleanup.join(["Then", "I think so."]) == "Then I think so.", "join keeps I")
+check(TextCleanup.join(["", "  One.  ", "", "Two."]) == "One. Two.", "join skips empty chunks")
+check(TextCleanup.customWordsIdempotent("say so => SaySo"), "simple rule is idempotent")
+check(!TextCleanup.customWordsIdempotent("deck => deck slides"), "self-expanding rule is not idempotent")
+check(TextCleanup.regex("a+") === TextCleanup.regex("a+"), "regex compiled once")
+
+// MARK: Spoken corrections
+func fixIs(_ input: String, _ expected: String, line: Int = #line) {
+    let got = TextCleanup.corrections(input)
+    check(got == expected, "corrections(\"\(input)\") = \"\(got)\", expected \"\(expected)\"", line: line)
+}
+fixIs("Send it to Bob, scratch that, send it to Alice.", "Send it to Alice.")
+fixIs("Call Bob at noon. Scratch that. Call Alice at one.", "Call Alice at one.")
+fixIs("First line. Second line, delete that. Third line.", "First line. Third line.")
+fixIs("Buy milk. Strike that! Buy bread.", "Buy bread.")
+fixIs("I need to scratch that itch.", "I need to scratch that itch.")
+fixIs("Please delete that.", "Please delete that.")
+fixIs("Scratch that.", "Scratch that.")
+fixIs("Let's meet Tuesday, no, Wednesday.", "Let's meet Wednesday.")
+fixIs("See you at 3, I mean 4.", "See you at 4.")
+fixIs("See you at 3pm, sorry, 4pm.", "See you at 4pm.")
+fixIs("Monday, no, Tuesday, no, Wednesday works.", "Wednesday works.")
+fixIs("It's due in March, actually, April.", "It's due in April.")
+fixIs("I have two, no, three kids.", "I have three kids.")
+fixIs("Bring three, I mean 4 chairs.", "Bring 4 chairs.")
+fixIs("Is it Tuesday, no?", "Is it Tuesday, no?")
+fixIs("We said no, Wednesday is fine.", "We said no, Wednesday is fine.")
+fixIs("This one, no, that one.", "This one, no, that one.")
+
+// MARK: Audio preparation (synthetic 16 kHz audio)
+var seed: UInt32 = 12345
+func noise(_ seconds: Double, _ amp: Float = 0.0005) -> [Float] {
+    (0..<Int(seconds * 16_000)).map { _ in seed = seed &* 1_664_525 &+ 1_013_904_223; return (Float(seed >> 8) / Float(1 << 24) * 2 - 1) * amp }
+}
+func tone(_ seconds: Double, _ amp: Float = 0.1, _ hz: Float = 300) -> [Float] {
+    let base = noise(seconds)
+    return base.indices.map { base[$0] + amp * sin(2 * .pi * hz * Float($0) / 16_000) }
+}
+func rms(_ x: ArraySlice<Float>) -> Float { (x.reduce(0) { $0 + $1 * $1 } / Float(max(1, x.count))).squareRoot() }
+let click = [Float](repeating: 0.3, count: 960)   // 60 ms stop-key click
+let clip = noise(1) + tone(1) + noise(1.5) + tone(1) + noise(1) + click + noise(0.2)
+let energies = AudioPrep.frameEnergies(clip)
+check(energies.count == clip.count / 480, "one energy per complete 30 ms frame")
+let mask = AudioPrep.speechMask(energies)
+check(!mask[10] && mask[50] && !mask[90] && mask[120] && !mask[160], "speech mask follows the tones")
+check(AudioPrep.hasSpeech(energies) && !AudioPrep.hasSpeech(AudioPrep.frameEnergies(noise(3))), "speech vs silence")
+check(!AudioPrep.hasSpeech(AudioPrep.frameEnergies(noise(1) + click + noise(1))), "a click alone is not speech")
+if let r = AudioPrep.trimRange(energies, count: clip.count) {
+    check(abs(r.lowerBound - Int(0.79 * 16_000)) <= 960, "trim keeps ~200 ms before speech: \(r.lowerBound)")
+    check(abs(r.upperBound - Int(4.71 * 16_000)) <= 960, "trim keeps ~200 ms after speech and drops the stop click: \(r.upperBound)")
+} else { check(false, "trim found speech") }
+check(AudioPrep.trimRange(AudioPrep.frameEnergies(noise(2)), count: 32_000) == nil, "nothing to keep in silence")
+let speechOnly = noise(0.5) + tone(1) + noise(0.5) + click + noise(0.1)
+if let r = AudioPrep.trimRange(AudioPrep.frameEnergies(speechOnly), count: speechOnly.count) {
+    check(r.upperBound >= Int(1.5 * 16_000) && r.upperBound < Int(1.8 * 16_000), "a click soon after speech drops too: \(r.upperBound)")
+}
+let gappy = tone(1) + noise(2) + tone(1)
+let compacted = AudioPrep.compact(gappy[...], mask: AudioPrep.speechMask(AudioPrep.frameEnergies(gappy), hangover: 2))
+check(abs(Double(compacted.count) / 16_000 - 2.42) < 0.1, "2 s pause shortened to ~0.3 s (+hangover): \(Double(compacted.count) / 16_000) s")
+let shortGap = tone(1) + noise(0.5) + tone(1)
+check(AudioPrep.compact(shortGap[...], mask: AudioPrep.speechMask(AudioPrep.frameEnergies(shortGap), hangover: 2)).count == shortGap.count, "short pauses stay")
+let prepared = AudioPrep.prepare(clip[...], options: .init(enabled: true, trimSilence: true, normalize: false)) ?? []
+check(abs(Double(prepared.count) / 16_000 - 3.0) < 0.15, "prepare trims ends and compacts the 1.5 s pause: \(Double(prepared.count) / 16_000) s")
+check(AudioPrep.prepare(noise(5)[...], options: .init()) == nil, "silent chunk is skipped")
+check(AudioPrep.prepare(clip[...], options: .off)?.count == clip.count, "no trimming when off")
+// High-pass: removes a DC offset and keeps speech-band tones.
+let offset = tone(2).map { $0 + 0.2 }
+let filtered = AudioPrep.highPass(offset)
+let tail = filtered[16_000...]
+check(abs(tail.reduce(0, +) / Float(tail.count)) < 0.005, "DC removed")
+check(rms(tail) / rms(tone(1)[...]) > 0.95, "300 Hz kept: \(rms(tail) / rms(tone(1)[...]))")
+var streaming = AudioPrep.HighPass(), a = Array(offset[..<1000]), b = Array(offset[1000...])
+streaming.process(&a); streaming.process(&b)
+check(zip(a + b, filtered).allSatisfy { abs($0 - $1) < 1e-6 }, "streaming filter matches one-shot")
+// Normalization: quiet speech up (capped at +18 dB), loud speech never cut.
+func gainDB(_ x: [Float]) -> Float { 20 * log10(AudioPrep.normalizationGain(x[...], energies: AudioPrep.frameEnergies(x))) }
+check(abs(gainDB(tone(1, 0.015)) - 16.5) < 0.2, "quiet mic raised to −23 dBFS: \(gainDB(tone(1, 0.015)))")
+check(AudioPrep.maxGainDB == 18 && gainDB(tone(1, 0.005)) == 0, "near-silent audio is not boosted")
+check(abs(gainDB(tone(1, 0.05)) - 6) < 0.3, "−29 dBFS speech raised ~6 dB: \(gainDB(tone(1, 0.05)))")
+check(gainDB(tone(1, 0.5)) == 0, "loud speech is never attenuated")
+check(AudioPrep.normalize(tone(1, 0.9)).allSatisfy { abs($0) <= 0.99 }, "never clips")
+let leveled = AudioPrep.normalize(noise(1) + tone(1, 0.02))
+check(abs(20 * log10(rms(leveled[16_000...])) - (-23)) < 0.5, "speech RMS lands at −23 dBFS: \(20 * log10(rms(leveled[16_000...])))")
+// Pause-aligned chunking.
+let talk = tone(14) + noise(0.6) + tone(6)
+let talkE = AudioPrep.frameEnergies(talk)
+if let cut = AudioPrep.planCut(talkE, minSeconds: 12, maxSeconds: 30) {
+    check(abs(Double(cut) / 16_000 - 14.3) < 0.1 && cut % 480 == 0, "cut in the middle of the pause: \(Double(cut) / 16_000) s")
+} else { check(false, "pause found") }
+check(AudioPrep.planCut(Array(talkE.prefix(333)), minSeconds: 12, maxSeconds: 30) == nil, "waits for 12 s of audio")
+check(AudioPrep.planCut(AudioPrep.frameEnergies(tone(20)), minSeconds: 12, maxSeconds: 30) == nil, "no pause yet under 30 s: wait")
+if let cut = AudioPrep.planCut(AudioPrep.frameEnergies(tone(31)), minSeconds: 12, maxSeconds: 30) {
+    check(cut >= 12 * 16_000 && cut <= 30 * 16_000, "forced cut inside the band without a pause: \(cut)")
+} else { check(false, "forced cut at 30 s") }
+check(AudioPrep.planCut(AudioPrep.frameEnergies(noise(13)), minSeconds: 12, maxSeconds: 30) != nil, "silence is cut right away")
+check(AudioPrep.endsInPause(AudioPrep.frameEnergies(tone(2) + noise(0.5))) && !AudioPrep.endsInPause(AudioPrep.frameEnergies(noise(0.5) + tone(2))), "pause at the end")
+
+// MARK: Clarify checks
+let spoken = "so I think we should we should move the meeting to Thursday because Sarah is out"
+check(ClarifyGuard.accept("I think we should move the meeting to Thursday because Sarah is out.", for: spoken) != nil, "clean rewrite accepted")
+check(ClarifyGuard.accept("<dictation>I think we should move the meeting to Thursday because Sarah is out.</dictation>", for: spoken) == "I think we should move the meeting to Thursday because Sarah is out.", "echoed tags stripped")
+check(ClarifyGuard.accept("Sure! I think we should move the meeting to Thursday because Sarah is out.", for: spoken) == nil, "assistant preamble rejected")
+check(ClarifyGuard.accept("I think we should move the meeting to Thursday because she is out.", for: spoken) == nil, "dropped name rejected")
+check(ClarifyGuard.accept("Send three copies by five today.", for: "send 3 copies by 5 today") == nil, "numbers spelled out rejected")
+check(ClarifyGuard.accept("Send 3 copies by 6 today.", for: "send 3 copies by 5 today") == nil, "changed number rejected")
+check(ClarifyGuard.accept("Send 3 copies by 5 today.", for: "send 3 copies by 5 today") != nil, "same numbers accepted")
+check(ClarifyGuard.accept("The team needs a new plan for the quarter ahead.", for: "we we talked about the budget and the hiring for next year") == nil, "different text rejected (similarity)")
+check(ClarifyGuard.accept("", for: spoken) == nil, "empty rewrite rejected")
+check(ClarifyGuard.accept("Sure, I can help.", for: "sure I can help") != nil, "an input that starts with sure may keep it")
+let twoSentences = "Here is a longer note about the quarterly plan. We need to hire two engineers and one designer before March."
+check(ClarifyGuard.accept("We need to hire two engineers and one designer before March.", for: twoSentences) == nil, "dropped sentence rejected: \(ClarifyGuard.verdict("We need to hire two engineers and one designer before March.", for: twoSentences).reason)")
+check(ClarifyGuard.accept("Here is a longer note about the quarterly plan. We need to hire two engineers and a designer before March.", for: twoSentences) != nil, "small edits accepted")
+check(ClarifyGuard.kept(["a", "b", "c", "d"], in: ["a", "c", "d"]) == [true, false, true, true], "kept flags")
+check(ClarifyGuard.similarity("a b c", "a b c") == 1 && ClarifyGuard.similarity("a b", "c d") == 0, "similarity bounds")
+check(ClarifyGuard.digits("1,000 and 5") == ["1000", "5"], "digit runs normalized")
+check(ClarifyGuard.names("Then Sarah called. Bob said I'm here with Acme's team.") == ["Sarah", "Acme"], "names: \(ClarifyGuard.names("Then Sarah called. Bob said I'm here with Acme's team."))")
+let longText = (1...12).map { "This is sentence number \($0) of the test text." }.joined(separator: " ")
+let pieces = ClarifyGuard.pieces(longText)
+check(pieces.allSatisfy { (20...45).contains(ClarifyGuard.words($0).count) }, "pieces of 25–40 words: \(pieces.map { ClarifyGuard.words($0).count })")
+check(pieces.joined(separator: " ") == longText, "pieces keep every word in order")
+check(ClarifyGuard.pieces("Short text here.") == ["Short text here."], "short text is one piece")
+let runOn = Array(repeating: "word", count: 90).joined(separator: " ")
+check(ClarifyGuard.pieces(runOn).allSatisfy { ClarifyGuard.words($0).count <= 40 }, "run-on sentence split")
+
+if failures > 0 { print("\(failures) checks failed"); exit(1) }
+print("Tests: all checks passed")
