@@ -105,7 +105,82 @@ check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"conversation.item.input
 check(FoundryConfig.parseRealtimeEvent(Data("{\"type\":\"error\",\"error\":{\"code\":\"invalid_request_error\",\"message\":\"bad\"}}".utf8)) == .failed("invalid_request_error: bad"), "parse error")
 check(FoundryConfig.transcript(fromResponse: Data("{\"durationMilliseconds\":900,\"combinedPhrases\":[{\"text\":\"Hello there.\"}],\"phrases\":[]}".utf8)) == "Hello there.", "combinedPhrases text")
 check(FoundryConfig.errorReason(status: 403, body: Data()).contains("Speech User"), "403 explains the role")
-check(FoundryConfig.errorReason(status: 403, body: Data(), streaming: true).contains("Azure AI User"), "403 streaming explains Azure AI User role")
+check(FoundryConfig.errorReason(status: 403, body: Data(), proto: .maiRealtime).contains("Azure AI User"), "403 streaming explains Azure AI User role")
+check(FoundryConfig.errorReason(status: 403, body: Data(), proto: .openaiAudio).contains("OpenAI User"), "403 OpenAI explains OpenAI User role")
+check(FoundryConfig.errorReason(status: 404, body: Data(), proto: .openaiAudio).contains("deployment name"), "404 OpenAI mentions deployment name")
+
+// Track C: any Azure AI Foundry STT model (protocols, deployment validation, ARM parsing, OpenAI audio, URL allowlist).
+check(FoundryConfig.kinds.contains("openai") && FoundryConfig.kinds.contains("aiservices") && FoundryConfig.kinds.contains("speechservices"), "kinds include openai, aiservices, speechservices")
+check(FoundryConfig.inferredProtocol(forModel: "MAI-Transcribe-2-Streaming") == .maiRealtime, "infer maiRealtime")
+check(FoundryConfig.inferredProtocol(forModel: "MAI-Transcribe-2") == .speechFast, "infer speechFast")
+check(FoundryConfig.inferredProtocol(forModel: "MAI-Transcribe-1.5") == .speechFast, "infer speechFast for 1.5")
+check(FoundryConfig.inferredProtocol(forModel: "whisper") == .openaiAudio, "infer openaiAudio for whisper")
+check(FoundryConfig.inferredProtocol(forModel: "gpt-4o-transcribe") == .openaiAudio, "infer openaiAudio for gpt-4o-transcribe")
+check(!FoundryProtocol.maiRealtime.title.isEmpty && !FoundryProtocol.speechFast.title.isEmpty && !FoundryProtocol.openaiAudio.title.isEmpty, "protocol titles non-empty")
+
+check(FoundryConfig.deploymentName(from: "whisper") == "whisper", "simple deployment name")
+check(FoundryConfig.deploymentName(from: " gpt-4o_transcribe.v1 ") == "gpt-4o_transcribe.v1", "deployment name trims and allows ._-")
+check(FoundryConfig.deploymentName(from: "") == nil, "rejects empty deployment name")
+check(FoundryConfig.deploymentName(from: String(repeating: "a", count: 65)) == nil, "rejects >64 char deployment name")
+check(FoundryConfig.deploymentName(from: String(repeating: "a", count: 64)) != nil, "accepts 64 char deployment name")
+check(FoundryConfig.deploymentName(from: ".") == nil && FoundryConfig.deploymentName(from: "..") == nil, "rejects dot segments")
+check(FoundryConfig.deploymentName(from: "foo..bar") == nil, "rejects embedded ..")
+check(FoundryConfig.deploymentName(from: "foo/bar") == nil, "rejects slash")
+check(FoundryConfig.deploymentName(from: "foo?bar=1") == nil, "rejects query string")
+check(FoundryConfig.deploymentName(from: "foo bar") == nil, "rejects space")
+
+check(FoundryConfig.isSTTDeployment(modelName: "whisper", capabilities: [:]), "whisper is STT")
+check(FoundryConfig.isSTTDeployment(modelName: "gpt-4o-transcribe", capabilities: [:]), "gpt-4o-transcribe is STT")
+check(FoundryConfig.isSTTDeployment(modelName: "gpt-4o-mini-transcribe", capabilities: [:]), "gpt-4o-mini-transcribe is STT")
+check(FoundryConfig.isSTTDeployment(modelName: "MAI-Transcribe-2", capabilities: [:]), "MAI-Transcribe-2 is STT")
+check(FoundryConfig.isSTTDeployment(modelName: "custom-model", capabilities: ["audioTranscription": "true"]), "capability audioTranscription is STT")
+check(!FoundryConfig.isSTTDeployment(modelName: "gpt-4o", capabilities: ["chatCompletion": "true"]), "gpt-4o is not STT")
+check(!FoundryConfig.isSTTDeployment(modelName: "tts-1", capabilities: [:]), "tts-1 is not STT")
+check(!FoundryConfig.isSTTDeployment(modelName: "text-embedding-3-large", capabilities: [:]), "embeddings is not STT")
+
+check(FoundryConfig.protocolForDeployment(modelName: "whisper") == .openaiAudio, "protocolForDeployment whisper")
+check(FoundryConfig.protocolForDeployment(modelName: "gpt-4o-transcribe") == .openaiAudio, "protocolForDeployment gpt-4o-transcribe")
+check(FoundryConfig.protocolForDeployment(modelName: "MAI-Transcribe-2") == .speechFast, "protocolForDeployment MAI-Transcribe-2")
+check(FoundryConfig.protocolForDeployment(modelName: "MAI-Transcribe-2-Streaming") == .maiRealtime, "protocolForDeployment MAI-Transcribe-2-Streaming")
+
+let armJSON = """
+{
+  "value": [
+    {"name": "my-whisper", "properties": {"provisioningState": "Succeeded", "model": {"format": "OpenAI", "name": "whisper", "version": "001"}, "capabilities": {"audioTranscription": "true"}}},
+    {"name": "chat-4o", "properties": {"provisioningState": "Succeeded", "model": {"format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06"}, "capabilities": {"chatCompletion": "true"}}},
+    {"name": "failed-stt", "properties": {"provisioningState": "Failed", "model": {"format": "OpenAI", "name": "gpt-4o-transcribe", "version": "1"}}},
+    {"name": "bad/../dep", "properties": {"provisioningState": "Succeeded", "model": {"format": "OpenAI", "name": "whisper", "version": "001"}}},
+    {"name": "transcribe-mini", "properties": {"provisioningState": "Succeeded", "model": {"format": "OpenAI", "name": "gpt-4o-mini-transcribe", "version": "2025-03-20"}}}
+  ],
+  "nextLink": "https://management.azure.com/next-page"
+}
+"""
+let parsedARM = FoundryConfig.parseDeployments(Data(armJSON.utf8))
+check(parsedARM.nextLink == "https://management.azure.com/next-page", "parseDeployments extracts nextLink")
+check(parsedARM.deployments.count == 2, "parseDeployments keeps only succeeded valid STT deployments: \(parsedARM.deployments.count)")
+check(parsedARM.deployments[0].name == "my-whisper" && parsedARM.deployments[0].proto == .openaiAudio && parsedARM.deployments[0].modelVersion == "001", "first parsed deployment")
+check(parsedARM.deployments[1].name == "transcribe-mini" && parsedARM.deployments[1].modelName == "gpt-4o-mini-transcribe", "second parsed deployment")
+
+check(FoundryConfig.openAITranscribeURL(resource: "acme-ai", deployment: "my-whisper")?.absoluteString
+      == "https://acme-ai.openai.azure.com/openai/deployments/my-whisper/audio/transcriptions?api-version=2025-03-01-preview", "openAITranscribeURL")
+check(FoundryConfig.openAITranscribeURL(resource: "acme-ai", deployment: "../evil") == nil, "openAITranscribeURL rejects traversal")
+
+let oaiMultipart = String(data: FoundryConfig.openAIMultipart(wav: Data("WAV".utf8), language: "en", boundary: "b123"), encoding: .utf8) ?? ""
+check(oaiMultipart.contains("name=\"file\"; filename=\"audio.wav\"") && oaiMultipart.contains("name=\"response_format\"\r\n\r\njson") && oaiMultipart.contains("name=\"language\"\r\n\r\nen"), "openAIMultipart format")
+check(FoundryConfig.openAITranscript(fromResponse: Data("{\"text\":\"  Hello OpenAI!  \"}".utf8)) == "Hello OpenAI!", "openAITranscript trims text")
+check(FoundryConfig.openAITranscript(fromResponse: Data("{\"other\":1}".utf8)) == nil, "openAITranscript rejects missing text")
+
+// URL allowlist (used by AzureGate.allows).
+check(FoundryConfig.isAllowedAzureURL(URL(string: "https://management.azure.com/providers/Microsoft.ResourceGraph/resources")), "allow ARM")
+check(FoundryConfig.isAllowedAzureURL(URL(string: "https://acme-ai.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe")), "allow cognitiveservices")
+check(FoundryConfig.isAllowedAzureURL(URL(string: "https://acme-ai.openai.azure.com/openai/deployments/whisper/audio/transcriptions")), "allow openai")
+check(FoundryConfig.isAllowedAzureURL(URL(string: "wss://acme-ai.services.ai.azure.com/mai/v1/realtime")), "allow mai realtime wss")
+check(!FoundryConfig.isAllowedAzureURL(URL(string: "https://.openai.azure.com/x")), "reject empty subdomain")
+check(!FoundryConfig.isAllowedAzureURL(URL(string: "https://a.b.openai.azure.com/x")), "reject multi-label subdomain")
+check(!FoundryConfig.isAllowedAzureURL(URL(string: "http://acme-ai.openai.azure.com/x")), "reject non-https")
+check(!FoundryConfig.isAllowedAzureURL(URL(string: "https://evil.example.com/x")), "reject non-azure host")
+check(!FoundryConfig.isAllowedAzureURL(URL(string: "wss://acme-ai.services.ai.azure.com/other")), "reject wrong wss path")
+
 print("ShortcutTests: all checks passed")
 
 check(DictationStatistics.savedSeconds(words: 0, seconds: 0) == 0, "empty stats")
