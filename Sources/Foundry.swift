@@ -120,7 +120,11 @@ final class FoundryEngine: SpeechEngine {
     }
 
     func transcribe(_ samples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
-        guard LocalTranscriber.peakLevel(samples) >= 0.01 else { DispatchQueue.main.async { completion(.success("")) }; return }
+        // Nothing but silence or a key click: no upload. (`AudioPrep.hasSpeech` also covers the old −40 dBFS peak gate.)
+        guard AudioPrep.hasSpeech(AudioPrep.frameEnergies(samples)) else {
+            trace("foundry: skipped %.1f s without speech", Double(samples.count) / 16_000)
+            DispatchQueue.main.async { completion(.success("")) }; return
+        }
         queue.async {
             do {
                 let text = try FoundryEngine.request(samples: samples, resource: self.resource, model: self.model)
@@ -162,8 +166,10 @@ final class FoundryEngine: SpeechEngine {
 }
 
 /// Real-time streaming dictation over Azure AI Foundry's `/mai/v1/realtime` WebSocket (`MAI-Transcribe-2-Streaming`).
-/// Streams 16 kHz mono PCM16 audio as you talk so stopping only commits the tail. Any auth, connection, or protocol failure
-/// transparently falls back to Phonon-2 on this Mac for all uncommitted audio so no speech is lost. All public methods run on main.
+/// Streams 16 kHz mono PCM16 audio as you talk so stopping only commits the tail. With audio preparation on, stretches of
+/// silence are not sent at all (speech is sent with 210 ms around it), turns are committed in a pause 15–35 s apart, and the
+/// silence after your last word is not sent when you stop. Any auth, connection, or protocol failure transparently falls back
+/// to Phonon-2 on this Mac for all uncommitted audio so no speech is lost. All public methods run on main.
 final class FoundryStreamingSession: DictationSession {
     private enum State { case connecting, ready, failed }
 
@@ -173,6 +179,7 @@ final class FoundryStreamingSession: DictationSession {
     private let cleaner: Cleaner
     private let fallback: SpeechEngine
     private let onFallback: (String) -> Void
+    private let prep: AudioPrep.Options
     private let connectQueue = DispatchQueue(label: "sayso.foundry.realtime", qos: .userInitiated)
 
     private var task: URLSessionWebSocketTask?   // AzureGate
@@ -182,6 +189,9 @@ final class FoundryStreamingSession: DictationSession {
     private var sentSamples = 0
     private var committedSamples = 0
     private var pendingCommitEnds: [Int] = []
+    private var commitMark = 0        // where the current turn started (sample index), committed or skipped as silence
+    private var sentSinceCommit = 0   // samples actually sent since the last commit
+    private var skippedSamples = 0
     private var currentDeltas = ""
     private var turnIndex = 0
     private var texts: [Int: String] = [:]
@@ -203,16 +213,20 @@ final class FoundryStreamingSession: DictationSession {
     private static let minChunkSamples = 1_600       // 100 ms
     private static let maxChunkSamples = 4_800       // 300 ms
     private static let autoCommitSamples = 35 * 16_000
+    private static let minCommitSamples = 15 * 16_000
+    /// Audio this recent is held back one tick, so the speech detector sees what follows it before it is sent or skipped.
+    private static let lookaheadSamples = AudioPrep.padFrames * AudioPrep.frameSamples
     private static let finishGraceSeconds = 6.0
 
     init(resource: String, model: String, collector: AudioCollector, cleaner: Cleaner = .none,
-         fallback: SpeechEngine, onFallback: @escaping (String) -> Void) {
+         fallback: SpeechEngine, onFallback: @escaping (String) -> Void, prep: AudioPrep.Options = .off) {
         self.resource = resource
         self.model = model
         self.collector = collector
         self.cleaner = cleaner
         self.fallback = fallback
         self.onFallback = onFallback
+        self.prep = prep
     }
 
     func start() {
@@ -330,9 +344,10 @@ final class FoundryStreamingSession: DictationSession {
         }
     }
 
-    private func pumpAudio(flushAll: Bool) {
+    private func pumpAudio(flushAll: Bool, until limit: Int? = nil) {
         guard !cancelled, state == .ready, let ws = task else { return }
-        let n = collector.count
+        if prep.enabled { pumpPrepared(flushAll: flushAll, until: limit ?? collector.count, on: ws); return }
+        let n = limit ?? collector.count
         let minSize = flushAll ? 1 : Self.minChunkSamples
         while n - sentSamples >= minSize {
             let end = min(sentSamples + Self.maxChunkSamples, n)
@@ -347,6 +362,61 @@ final class FoundryStreamingSession: DictationSession {
         }
     }
 
+    /// First frame-aligned sample at or after `index`: frame energies exist only from there (see `AudioCollector`).
+    private static func frameCeil(_ index: Int) -> Int {
+        (index + AudioPrep.frameSamples - 1) / AudioPrep.frameSamples * AudioPrep.frameSamples
+    }
+
+    /// Sends speech and skips silence, judging each 30 ms frame against the last few seconds; commits a turn once 15 s have
+    /// gone by and you pause, or at 35 s whatever happens.
+    private func pumpPrepared(flushAll: Bool, until n: Int, on ws: URLSessionWebSocketTask) {   // AzureGate
+        let size = AudioPrep.frameSamples
+        let contextStart = Self.frameCeil(max(committedSamples, sentSamples - 5 * Self.rate))
+        let energies = collector.energies(contextStart..<n)
+        let speech = AudioPrep.speechMask(energies, hangover: AudioPrep.padFrames)
+        let sendable = flushAll ? n : max(sentSamples, (n - Self.lookaheadSamples) / size * size)
+        while sendable - sentSamples >= (flushAll ? 1 : Self.minChunkSamples) {
+            let end = min(sentSamples + Self.maxChunkSamples, sendable)
+            let f0 = max(0, (sentSamples - contextStart) / size), f1 = min(speech.count, (end - contextStart + size - 1) / size)
+            let hasSpeech = f0 < f1 ? speech[f0..<f1].contains(true) : (speech.last ?? false)
+            if hasSpeech {
+                sendJSON(FoundryConfig.realtimeAudioAppend(collector.slice(sentSamples..<end)), on: ws)
+                sentSinceCommit += end - sentSamples
+            } else {
+                skippedSamples += end - sentSamples
+            }
+            sentSamples = end
+        }
+        guard !flushAll else { return }
+        let turn = sentSamples - commitMark
+        let heard = Array(energies.prefix(max(0, (sentSamples - contextStart) / size)))
+        if turn >= Self.autoCommitSamples || (turn >= Self.minCommitSamples && AudioPrep.endsInPause(heard)) { commitTurn(on: ws) }
+    }
+
+    /// Ends the current turn. A turn with no speech in it is not sent for transcription; its audio is dropped right away
+    /// unless an earlier turn is still out (that audio is kept for the Phonon-2 fallback until its transcript arrives).
+    private func commitTurn(on ws: URLSessionWebSocketTask) {   // AzureGate
+        if sentSinceCommit >= Self.minChunkSamples {
+            sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
+            pendingCommitEnds.append(sentSamples)
+            sentSinceCommit = 0
+        } else if sentSinceCommit == 0 && pendingCommitEnds.isEmpty {
+            committedSamples = sentSamples
+            collector.discard(before: committedSamples)
+        }
+        commitMark = sentSamples
+    }
+
+    /// Where the speech ends in the last ten seconds (210 ms after the last word, a stop-key click not counted), so the
+    /// silence before you stopped is not sent.
+    private func trimmedEnd(_ n: Int) -> Int {
+        let start = Self.frameCeil(max(committedSamples, n - 10 * Self.rate))
+        guard start < n else { return n }
+        let energies = collector.energies(start..<n)
+        guard let range = AudioPrep.trimRange(energies, count: n - start) else { return max(sentSamples, start) }
+        return max(sentSamples, min(n, start + range.upperBound))
+    }
+
     private func recordSegment(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -357,16 +427,14 @@ final class FoundryStreamingSession: DictationSession {
             refining.insert(index)
             refine(base) { [weak self] better in
                 guard let self = self, !self.cancelled, self.refining.remove(index) != nil else { return }
-                if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                if let better = better { self.texts[index] = better; self.checkpoint() }
                 self.deliverIfDone()
             }
         }
         checkpoint()
     }
 
-    private var joined: String {
-        (0..<turnIndex).compactMap { texts[$0] }.filter { !$0.isEmpty }.joined(separator: " ")
-    }
+    private var joined: String { cleaner.join((0..<turnIndex).compactMap { texts[$0] }) }
 
     private func checkpoint() {
         let text = joined
@@ -401,10 +469,11 @@ final class FoundryStreamingSession: DictationSession {
         let tail = collector.slice(committedSamples..<n)
         committedSamples = n
         collector.discard(before: n)
-        let windows = Segmenter.plan(tail)
+        let windows = Segmenter.plan(tail).compactMap { w -> [Float]? in
+            prep.enabled ? AudioPrep.prepare(tail[w.0..<w.1], options: prep) : Array(tail[w.0..<w.1])
+        }
         guard !windows.isEmpty else { deliverIfDone(); return }
-        for w in windows {
-            let chunk = Array(tail[w.0..<w.1])
+        for chunk in windows {
             let index = turnIndex; turnIndex += 1
             pendingFallbackChunks += 1
             fallback.transcribe(chunk) { result in
@@ -417,7 +486,7 @@ final class FoundryStreamingSession: DictationSession {
                         self.refining.insert(index)
                         refine(base) { better in
                             guard !self.cancelled, self.refining.remove(index) != nil else { return }
-                            if let better = better { self.texts[index] = self.cleaner.finish(better); self.checkpoint() }
+                            if let better = better { self.texts[index] = better; self.checkpoint() }
                             self.deliverIfDone()
                         }
                     }
@@ -436,9 +505,10 @@ final class FoundryStreamingSession: DictationSession {
         finishing = true
         done = completion
         let n = collector.count
-        trace("foundry realtime finish: %d samples, %d committed, state: %@", n, committedSamples, "\(state)")
+        trace("foundry realtime finish: %d samples, %d committed, %d silent skipped, state: %@", n, committedSamples, skippedSamples, "\(state)")
+        cleaner.stopped()
         if cleaner.refine != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + DictationStream.refineGraceSeconds) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + cleaner.refineWait) {
                 guard !self.cancelled else { return }
                 self.refineCutoff = true
                 if !self.refining.isEmpty { trace("clarify: %d chunks kept their Tidy text", self.refining.count) }
@@ -454,11 +524,20 @@ final class FoundryStreamingSession: DictationSession {
         }
         switch state {
         case .ready:
-            pumpAudio(flushAll: true)
-            let lastCommittedOrPending = pendingCommitEnds.last ?? committedSamples
-            if sentSamples > lastCommittedOrPending, let ws = task {
-                sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
-                pendingCommitEnds.append(sentSamples)
+            if prep.enabled {
+                pumpAudio(flushAll: true, until: trimmedEnd(n))
+                if sentSinceCommit > 0, let ws = task {
+                    sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
+                    pendingCommitEnds.append(sentSamples)
+                    sentSinceCommit = 0
+                }
+            } else {
+                pumpAudio(flushAll: true)
+                let lastCommittedOrPending = pendingCommitEnds.last ?? committedSamples
+                if sentSamples > lastCommittedOrPending, let ws = task {
+                    sendJSON(FoundryConfig.realtimeAudioCommit, on: ws)
+                    pendingCommitEnds.append(sentSamples)
+                }
             }
             if pendingCommitEnds.isEmpty {
                 closeSocket()
