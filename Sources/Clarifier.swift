@@ -31,10 +31,13 @@ enum Clarifier {
     /// One rewrite at a time, in chunk order: running several at once only slows each of them down.
     private static let queue = DispatchQueue(label: "sayso.clarify", qos: .userInitiated)
 
-    /// Loads the model ahead of the first chunk so the first rewrite does not also pay the start-up cost.
+    /// Loads the model ahead of the first chunk so the first rewrite does not also pay the start-up cost. Runs off the main
+    /// thread (checking availability and creating a session can take a while), so it never delays starting a dictation.
     static func prewarm() {
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *), availability.ok { LanguageModelSession(instructions: instructions).prewarm() }
+        DispatchQueue.global(qos: .utility).async {
+            if #available(macOS 26.0, *), availability.ok { LanguageModelSession(instructions: instructions).prewarm() }
+        }
         #endif
     }
 

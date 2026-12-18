@@ -87,9 +87,11 @@ final class LocalTranscriber: SpeechEngine {
     /// Verifies every model file against its pinned sha256, then loads it. Runs on `queue` only.
     private func loadEngine(progress: ((String) -> Void)? = nil) throws -> Transcriber {
         if let engine = engine { return engine }
+        let loadStart = uptimeMs()
         progress.map { p in DispatchQueue.main.async { p("Checking Phonon-2 model files…") } }
-        try LocalTranscriber.verifyInstall()
-        try ModelCache.ensureSigned(progress: progress.map { p in { text in DispatchQueue.main.async { p(text) } } })
+        try LocalTranscriber.verifyAndSign(progress: progress.map { p in { text in DispatchQueue.main.async { p(text) } } })
+        let verifiedAt = uptimeMs()
+        trace("phonon: verify + signature %.0f ms", verifiedAt - loadStart)
         // The 15 s and 35 s encoders load before SaySo reports Ready: dictation chunks are up to 35 s, so neither path can stall
         // on a first-use Neural Engine compile. The 5 and 10 s encoders compile in the background; the 15 s one serves until then.
         var options = Transcriber.Options(); options.backgroundLoad = true; options.eagerFunctions = [15, 35]
@@ -109,7 +111,28 @@ final class LocalTranscriber: SpeechEngine {
             try ModelCache.ensureSigned()
             engine = try Transcriber(bundle: LocalTranscriber.modelURL, options: options)
         }
+        let loadedAt = uptimeMs()
+        trace("phonon: model load %.0f ms · total %.0f ms", loadedAt - verifiedAt, loadedAt - loadStart)
         return engine!
+    }
+
+    /// Checks the package hashes and the compiled model's signature at the same time (each reads ~330 MB), then compiles only
+    /// if the signature did not match. Same guarantees as running them one after the other: nothing is compiled or loaded
+    /// unless `verifyInstall()` passed, and a compiled copy is used only if its HMAC matches.
+    static func verifyAndSign(progress: ((String) -> Void)? = nil) throws {
+        let group = DispatchGroup()
+        var verifyError: Error?
+        var signature: Result<Bool, Error> = .success(false)
+        DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            do { try verifyInstall() } catch { verifyError = error }
+        }
+        DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            signature = Result { try ModelCache.hasValidSignature() }
+        }
+        group.wait()
+        if let verifyError = verifyError { throw verifyError }
+        if case .success(true) = signature { return }
+        try ModelCache.compileAndSign(progress: progress)
     }
 
     /// Hashes every installed file. Mismatches are deleted so `modelInstalled` turns false and the app offers the download again.
@@ -260,7 +283,6 @@ struct Cleaner {
         case .off: return Cleaner(prepare: { $0 }, finish: custom, refine: nil)
         case .tidy: return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: nil)
         case .clarify:
-            Clarifier.prewarm()
             return Cleaner(prepare: TextCleanup.tidy, finish: custom, refine: { Clarifier.clarify($0, completion: $1) })
         }
     }

@@ -19,11 +19,29 @@ enum ModelCache {
 
     /// Makes sure a compiled model with a valid signature exists, compiling and signing it when needed. Call after `verifyInstall()`.
     static func ensureSigned(progress: ((String) -> Void)? = nil) throws {
+        if try hasValidSignature() { return }
+        try compileAndSign(progress: progress)
+    }
+
+    /// Whether a compiled model and its signature file both exist, without hashing anything. True on every launch after the
+    /// first, so SaySo can let dictation start while the (still fully verified) load finishes.
+    static var hasCompiledCopy: Bool {
+        FileManager.default.fileExists(atPath: compiledURL.path) && FileManager.default.fileExists(atPath: signatureURL.path)
+    }
+
+    /// Recomputes the HMAC of the compiled model and compares it with the stored one. Read-only: it never compiles or deletes,
+    /// so it can run at the same time as `LocalTranscriber.verifyInstall()`.
+    static func hasValidSignature() throws -> Bool {
         let key = try signingKey()
-        if FileManager.default.fileExists(atPath: compiledURL.path),
-           let stored = try? Data(contentsOf: signatureURL),
-           let actual = try? signature(of: compiledURL, key: key),
-           stored == actual { return }
+        guard FileManager.default.fileExists(atPath: compiledURL.path),
+              let stored = try? Data(contentsOf: signatureURL),
+              let actual = try? signature(of: compiledURL, key: key) else { return false }
+        return stored == actual
+    }
+
+    /// Compiles the verified package and signs the result. Call only after `LocalTranscriber.verifyInstall()` succeeded.
+    static func compileAndSign(progress: ((String) -> Void)? = nil) throws {
+        let key = try signingKey()
         trace("compiled model missing, unsigned or changed; compiling a fresh copy")
         remove()
         progress?("Preparing Phonon-2 for this Mac (once, a few minutes)…")
