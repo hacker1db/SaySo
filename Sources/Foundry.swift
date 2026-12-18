@@ -58,20 +58,13 @@ enum AzureCLI {
 }
 
 /// The only network path for the Foundry engine. Like `DownloadGate`, it refuses any request or redirect outside its hosts:
-/// Azure Resource Manager (resource lookup), `*.cognitiveservices.azure.com` (fast transcription), and
-/// `wss://*.services.ai.azure.com/mai/v1/realtime` (MAI-Transcribe-2-Streaming). It is used only while the Azure AI Foundry
-/// engine is selected; with the default local engine SaySo makes no Azure calls at all.
+/// Azure Resource Manager (resource & deployment lookup), `*.cognitiveservices.azure.com` (fast transcription),
+/// `*.openai.azure.com` (OpenAI `/audio/transcriptions`), and `wss://*.services.ai.azure.com/mai/v1/realtime`
+/// (MAI-Transcribe-2-Streaming). It is used only while the Azure AI Foundry engine is selected; with the default local
+/// engine SaySo makes no Azure calls at all.
 final class AzureGate: NSObject, URLSessionTaskDelegate {
     static func allows(_ url: URL?) -> Bool {   // AzureGate
-        guard let url = url, let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return false }
-        switch scheme {
-        case "https":
-            return host == "management.azure.com" || host.hasSuffix(".cognitiveservices.azure.com")
-        case "wss":
-            return host.hasSuffix(".services.ai.azure.com") && url.path == "/mai/v1/realtime"
-        default:
-            return false
-        }
+        FoundryConfig.isAllowedAzureURL(url)
     }
     static let session: URLSession = {   // AzureGate session
         let config = URLSessionConfiguration.ephemeral   // AzureGate
@@ -106,24 +99,25 @@ final class AzureGate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// Transcribes one chunk with MAI-Transcribe (Azure Speech fast transcription). Any failure, including not being signed in,
-/// a network error or throttling, falls back to Phonon-2 on this Mac for that chunk, so a dictation never fails because of
-/// the cloud. `onFallback` reports why (on the main queue) so the status line can say so.
+/// Transcribes one chunk with Azure AI Foundry (Azure Speech fast transcription or Azure OpenAI `/audio/transcriptions`).
+/// Any failure, including not being signed in, a network error or throttling, falls back to Phonon-2 on this Mac for that
+/// chunk, so a dictation never fails because of the cloud. `onFallback` reports why (on the main queue) so the status line
+/// can say so.
 final class FoundryEngine: SpeechEngine {
-    let resource: String, model: String
+    let resource: String, model: String, proto: FoundryProtocol
     private let fallback: SpeechEngine
     private let onFallback: (String) -> Void
     private let queue = DispatchQueue(label: "sayso.foundry", qos: .userInitiated, attributes: .concurrent)
 
-    init(resource: String, model: String, fallback: SpeechEngine, onFallback: @escaping (String) -> Void) {
-        self.resource = resource; self.model = model; self.fallback = fallback; self.onFallback = onFallback
+    init(resource: String, model: String, proto: FoundryProtocol = .speechFast, fallback: SpeechEngine, onFallback: @escaping (String) -> Void) {
+        self.resource = resource; self.model = model; self.proto = proto; self.fallback = fallback; self.onFallback = onFallback
     }
 
     func transcribe(_ samples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
         guard LocalTranscriber.peakLevel(samples) >= 0.01 else { DispatchQueue.main.async { completion(.success("")) }; return }
         queue.async {
             do {
-                let text = try FoundryEngine.request(samples: samples, resource: self.resource, model: self.model)
+                let text = try FoundryEngine.request(samples: samples, resource: self.resource, model: self.model, proto: self.proto)
                 DispatchQueue.main.async { completion(.success(text)) }
             } catch {
                 trace("foundry chunk failed, using Phonon-2: %@", error.localizedDescription)
@@ -136,25 +130,44 @@ final class FoundryEngine: SpeechEngine {
     }
 
     /// One transcription call, retried on 429 and 5xx (1 s, then 3 s). Throws with a readable reason otherwise.
-    static func request(samples: [Float], resource: String, model: String) throws -> String {
+    static func request(samples: [Float], resource: String, model: String, proto: FoundryProtocol = .speechFast) throws -> String {
         let boundary = "sayso-\(UUID().uuidString)"
-        let body = FoundryConfig.multipart(wav: FoundryConfig.wav(samples), definition: FoundryConfig.definition(model: model), boundary: boundary)
+        let wavData = FoundryConfig.wav(samples)
+        let url: URL
+        let body: Data
+        switch proto {
+        case .speechFast:
+            url = FoundryConfig.transcribeURL(resource: resource)
+            body = FoundryConfig.multipart(wav: wavData, definition: FoundryConfig.definition(model: model), boundary: boundary)
+        case .openaiAudio:
+            guard let openAIURL = FoundryConfig.openAITranscribeURL(resource: resource, deployment: model) else {
+                throw NSError(domain: "Sayso", code: 24, userInfo: [NSLocalizedDescriptionKey: "Invalid deployment name \u{201C}\(model)\u{201D}."])
+            }
+            url = openAIURL
+            body = FoundryConfig.openAIMultipart(wav: wavData, boundary: boundary)
+        case .maiRealtime:
+            throw NSError(domain: "Sayso", code: 24, userInfo: [NSLocalizedDescriptionKey: "MAI Realtime requires a streaming session."])
+        }
         var lastError = ""
         for (attempt, delay) in [0.0, 1.0, 3.0].enumerated() {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            var req = URLRequest(url: FoundryConfig.transcribeURL(resource: resource))   // AzureGate
+            var req = URLRequest(url: url)   // AzureGate
             req.httpMethod = "POST"
             req.setValue("Bearer \(try AzureCLI.token(scope: AzureCLI.speechScope))", forHTTPHeaderField: "Authorization")
             req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
             let (status, data) = try AzureGate.send(req)
             if status == 200 {
-                guard let text = FoundryConfig.transcript(fromResponse: data) else {
-                    throw NSError(domain: "Sayso", code: 24, userInfo: [NSLocalizedDescriptionKey: "Unexpected response from Azure Speech."])
+                let parsed = proto == .openaiAudio
+                    ? FoundryConfig.openAITranscript(fromResponse: data)
+                    : FoundryConfig.transcript(fromResponse: data)
+                guard let text = parsed else {
+                    let service = proto == .openaiAudio ? "Azure OpenAI" : "Azure Speech"
+                    throw NSError(domain: "Sayso", code: 24, userInfo: [NSLocalizedDescriptionKey: "Unexpected response from \(service)."])
                 }
                 return text
             }
-            lastError = FoundryConfig.errorReason(status: status, body: data)
+            lastError = FoundryConfig.errorReason(status: status, body: data, proto: proto)
             guard status == 429 || status >= 500, attempt < 2 else { break }
         }
         throw NSError(domain: "Sayso", code: 25, userInfo: [NSLocalizedDescriptionKey: lastError])
@@ -268,7 +281,7 @@ final class FoundryStreamingSession: DictationSession {
                         self.openSession(scope: alt)
                         return
                     }
-                    let reason = status.map { FoundryConfig.errorReason(status: $0, body: Data(), streaming: true) } ?? error.localizedDescription
+                    let reason = status.map { FoundryConfig.errorReason(status: $0, body: Data(), proto: .maiRealtime) } ?? error.localizedDescription
                     self.handleFailure(reason)
                 case .success(let message):
                     let data: Data
@@ -550,7 +563,7 @@ enum FoundryStreamingProbe {
                 case .failure(let error):
                     let status = (ws.response as? HTTPURLResponse)?.statusCode
                     if let status = status {
-                        finish(.failure(NSError(domain: "Sayso", code: status, userInfo: [NSLocalizedDescriptionKey: FoundryConfig.errorReason(status: status, body: Data(), streaming: true)])))
+                        finish(.failure(NSError(domain: "Sayso", code: status, userInfo: [NSLocalizedDescriptionKey: FoundryConfig.errorReason(status: status, body: Data(), proto: .maiRealtime)])))
                     } else {
                         finish(.failure(error))
                     }
@@ -600,13 +613,22 @@ enum FoundryStreamingProbe {
     }
 }
 
-/// "Look up models": finds the resource with Azure Resource Graph (all subscriptions the CLI login can see), checks its kind,
-/// region and custom subdomain against Microsoft's documented MAI-Transcribe availability, then probes each candidate model
-/// with one second of silence to confirm that this login can really use it.
+/// "Look up models": finds the resource with Azure Resource Graph (all subscriptions the CLI login can see), lists its
+/// ARM speech-to-text deployments (e.g. Whisper, GPT-4o Transcribe), checks eligible built-in MAI-Transcribe models for
+/// its region, and probes each candidate concurrently with one second of silence to confirm that this login can use it.
 enum FoundryDiscovery {
-    struct Resource { let name: String, kind: String, location: String, subdomain: String }
-    struct ModelStatus: Identifiable { let name: String, note: String, available: Bool, detail: String; var id: String { name } }
-    struct Report { let resource: Resource?; let models: [ModelStatus]; let problem: String? }
+    enum ModelSource: Equatable { case deployed, builtIn }
+    struct Resource { let id: String, name: String, kind: String, location: String, subdomain: String }
+    struct ModelStatus: Identifiable {
+        let name: String
+        let note: String
+        let proto: FoundryProtocol
+        let source: ModelSource
+        let available: Bool
+        let detail: String
+        var id: String { "\(source)-\(name)" }
+    }
+    struct Report { let resource: Resource?; let models: [ModelStatus]; let warning: String?; let problem: String? }
 
     /// Runs the whole lookup off the main thread and reports on the main queue.
     static func lookUp(_ input: String, completion: @escaping (Report) -> Void) {
@@ -616,51 +638,158 @@ enum FoundryDiscovery {
         }
     }
 
+    /// Probes one custom deployment off the main thread and reports on the main queue.
+    static func probeSingle(resource: String, deployment: String, proto: FoundryProtocol, completion: @escaping (ModelStatus) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = probeSingle(resource: resource, deployment: deployment, proto: proto)
+            DispatchQueue.main.async { completion(status) }
+        }
+    }
+
+    /// Synchronously probes a single deployment with one second of silence. Call off the main thread.
+    static func probeSingle(resource input: String, deployment: String, proto: FoundryProtocol) -> ModelStatus {
+        guard let sub = FoundryConfig.resourceName(from: input) else {
+            return ModelStatus(name: deployment, note: proto.shortNote, proto: proto, source: .deployed, available: false,
+                               detail: "Enter a valid Azure resource name or URL first.")
+        }
+        guard let dep = FoundryConfig.deploymentName(from: deployment) else {
+            return ModelStatus(name: deployment, note: proto.shortNote, proto: proto, source: .deployed, available: false,
+                               detail: "Invalid deployment name. Use 1–64 letters, digits, dots, underscores, or hyphens.")
+        }
+        do {
+            try probe(subdomain: sub, model: dep, proto: proto)
+            return ModelStatus(name: dep, note: proto.shortNote, proto: proto, source: .deployed, available: true, detail: "Available")
+        } catch {
+            return ModelStatus(name: dep, note: proto.shortNote, proto: proto, source: .deployed, available: false, detail: error.localizedDescription)
+        }
+    }
+
+    private static func probe(subdomain: String, model: String, proto: FoundryProtocol) throws {
+        let silence = [Float](repeating: 0, count: 16_000)
+        switch proto {
+        case .maiRealtime:
+            try FoundryStreamingProbe.probe(resource: subdomain, model: model)
+        case .speechFast, .openaiAudio:
+            _ = try FoundryEngine.request(samples: silence, resource: subdomain, model: model, proto: proto)
+        }
+    }
+
     static func run(_ input: String) -> Report {
         guard let name = FoundryConfig.resourceName(from: input) else {
-            return Report(resource: nil, models: [], problem: "Enter a resource name or its URL, like https://my-resource.services.ai.azure.com.")
+            return Report(resource: nil, models: [], warning: nil,
+                          problem: "Enter a resource name or its URL, like https://my-resource.services.ai.azure.com.")
         }
         let resource: Resource
         do {
             guard let found = try find(name) else {
-                return Report(resource: nil, models: [], problem: "No Azure AI resource named \u{201C}\(name)\u{201D} in the subscriptions your Azure CLI login can see.")
+                return Report(resource: nil, models: [], warning: nil,
+                              problem: "No Azure AI resource named \u{201C}\(name)\u{201D} in the subscriptions your Azure CLI login can see.")
             }
             resource = found
-        } catch { return Report(resource: nil, models: [], problem: error.localizedDescription) }
+        } catch { return Report(resource: nil, models: [], warning: nil, problem: error.localizedDescription) }
 
+        let kind = resource.kind.lowercased()
         let location = resource.location.lowercased()
         var problems: [String] = []
-        if !FoundryConfig.kinds.contains(resource.kind.lowercased()) { problems.append("It is a \(resource.kind) resource; MAI-Transcribe needs an AI Foundry (AIServices) or Speech resource.") }
+        if !FoundryConfig.kinds.contains(kind) {
+            problems.append("It is a \(resource.kind) resource; Azure AI Foundry speech needs an AIServices, OpenAI, or SpeechServices resource.")
+        }
         if resource.subdomain.isEmpty { problems.append("It has no custom subdomain, which Microsoft Entra sign-in requires.") }
-        if !FoundryConfig.allRegions.contains(location) {
-            problems.append("Its region, \(resource.location), is not one where Microsoft offers MAI-Transcribe (\(FoundryConfig.allRegions.sorted().joined(separator: ", "))).")
-        }
-        guard problems.isEmpty else { return Report(resource: resource, models: [], problem: problems.joined(separator: " ")) }
+        guard problems.isEmpty else { return Report(resource: resource, models: [], warning: nil, problem: problems.joined(separator: " ")) }
 
-        let silence = [Float](repeating: 0, count: 16_000)
-        let models = FoundryConfig.models.map { m -> ModelStatus in
-            let allowed = FoundryConfig.regions(forModel: m.name)
-            guard allowed.contains(location) else {
-                return ModelStatus(name: m.name, note: m.note, available: false,
-                                   detail: "Not offered in \(resource.location) (available in \(allowed.sorted().joined(separator: ", ")))")
-            }
-            do {
-                if FoundryConfig.isStreamingModel(m.name) {
-                    try FoundryStreamingProbe.probe(resource: resource.subdomain, model: m.name)
-                } else {
-                    _ = try FoundryEngine.request(samples: silence, resource: resource.subdomain, model: m.name)
-                }
-                return ModelStatus(name: m.name, note: m.note, available: true, detail: "Available")
-            } catch { return ModelStatus(name: m.name, note: m.note, available: false, detail: error.localizedDescription) }
+        let (deployments, warning) = listDeployments(resourceId: resource.id)
+
+        struct Candidate {
+            let name: String, note: String, proto: FoundryProtocol, source: ModelSource, skipDetail: String?
         }
-        return Report(resource: resource, models: models, problem: models.contains { $0.available } ? nil : "No MAI-Transcribe model answered for this resource.")
+        var candidates: [Candidate] = []
+        var seen: Set<String> = []
+
+        for d in deployments {
+            let key = d.name.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let modelLabel = d.modelVersion.isEmpty ? d.modelName : "\(d.modelName) \(d.modelVersion)"
+            let note = modelLabel.isEmpty ? d.proto.shortNote : "\(modelLabel) · \(d.proto.shortNote)"
+            candidates.append(Candidate(name: d.name, note: note, proto: d.proto, source: .deployed, skipDetail: nil))
+        }
+
+        // Built-in MAI-Transcribe models live on AIServices and SpeechServices resources (not pure OpenAI resources).
+        if kind != "openai" {
+            for m in FoundryConfig.models {
+                let key = m.name.lowercased()
+                guard seen.insert(key).inserted else { continue }
+                let proto = FoundryConfig.inferredProtocol(forModel: m.name)
+                let allowed = FoundryConfig.regions(forModel: m.name)
+                let skip = allowed.contains(location) ? nil
+                    : "Not offered in \(resource.location) (available in \(allowed.sorted().joined(separator: ", ")))"
+                candidates.append(Candidate(name: m.name, note: m.note, proto: proto, source: .builtIn, skipDetail: skip))
+            }
+        }
+
+        var results = [ModelStatus?](repeating: nil, count: candidates.count)
+        let lock = NSLock()
+        let group = DispatchGroup()
+        let probeQueue = DispatchQueue.global(qos: .userInitiated)
+
+        for (index, c) in candidates.enumerated() {
+            if let skip = c.skipDetail {
+                results[index] = ModelStatus(name: c.name, note: c.note, proto: c.proto, source: c.source, available: false, detail: skip)
+                continue
+            }
+            group.enter()
+            probeQueue.async {
+                let status: ModelStatus
+                do {
+                    try probe(subdomain: resource.subdomain, model: c.name, proto: c.proto)
+                    status = ModelStatus(name: c.name, note: c.note, proto: c.proto, source: c.source, available: true, detail: "Available")
+                } catch {
+                    status = ModelStatus(name: c.name, note: c.note, proto: c.proto, source: c.source, available: false, detail: error.localizedDescription)
+                }
+                lock.lock(); results[index] = status; lock.unlock()
+                group.leave()
+            }
+        }
+        group.wait()
+
+        let models = results.compactMap { $0 }
+        let problem = models.contains { $0.available } ? nil
+            : "No speech-to-text model answered for this resource. Deploy a model (such as whisper or gpt-4o-transcribe) or enter a custom deployment below."
+        return Report(resource: resource, models: models, warning: warning, problem: problem)
+    }
+
+    /// Lists ARM deployments on a Cognitive Services resource (up to 5 pages). Non-fatal on 403 or ARM errors.
+    static func listDeployments(resourceId: String) -> (deployments: [FoundryConfig.Deployment], warning: String?) {
+        guard resourceId.hasPrefix("/") else { return ([], nil) }
+        var all: [FoundryConfig.Deployment] = []
+        var nextURL: URL? = URL(string: "https://management.azure.com\(resourceId)/deployments?api-version=2024-10-01")
+        for _ in 0..<5 {
+            guard let url = nextURL, AzureGate.allows(url) else { break }
+            do {
+                var req = URLRequest(url: url)   // AzureGate
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(try AzureCLI.token(scope: AzureCLI.managementScope))", forHTTPHeaderField: "Authorization")
+                let (status, data) = try AzureGate.send(req)
+                if status == 403 {
+                    return (all, "Could not list deployments on this resource (403). You can still use built-in MAI models or enter a custom deployment below.")
+                }
+                guard status == 200 else {
+                    return (all, "Could not list deployments (\(FoundryConfig.errorReason(status: status, body: data))).")
+                }
+                let page = FoundryConfig.parseDeployments(data)
+                all.append(contentsOf: page.deployments)
+                nextURL = page.nextLink.flatMap { URL(string: $0) }
+            } catch {
+                return (all, "Could not list deployments: \(error.localizedDescription)")
+            }
+        }
+        return (all, nil)
     }
 
     /// Azure Resource Graph query by account name or custom subdomain.
     static func find(_ name: String) throws -> Resource? {
         let query = """
         resources | where type =~ 'microsoft.cognitiveservices/accounts' and (name =~ '\(name)' or tostring(properties.customSubDomainName) =~ '\(name)') \
-        | project name, kind, location, subdomain = tostring(properties.customSubDomainName) | take 1
+        | project id, name, kind, location, subdomain = tostring(properties.customSubDomainName) | take 1
         """
         var req = URLRequest(url: URL(string: "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01")!)   // AzureGate
         req.httpMethod = "POST"
@@ -671,7 +800,10 @@ enum FoundryDiscovery {
         guard status == 200 else { throw NSError(domain: "Sayso", code: 26, userInfo: [NSLocalizedDescriptionKey: "Resource lookup failed: \(FoundryConfig.errorReason(status: status, body: data))"]) }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = json["data"] as? [[String: Any]], let row = rows.first else { return nil }
-        return Resource(name: row["name"] as? String ?? name, kind: row["kind"] as? String ?? "", location: row["location"] as? String ?? "",
+        return Resource(id: row["id"] as? String ?? "",
+                        name: row["name"] as? String ?? name,
+                        kind: row["kind"] as? String ?? "",
+                        location: row["location"] as? String ?? "",
                         subdomain: (row["subdomain"] as? String ?? "").lowercased())
     }
 }

@@ -188,7 +188,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     /// The dictation session for a new recording: Phonon-2 locally, Azure AI Foundry Realtime WebSocket when
-    /// MAI-Transcribe-2-Streaming is selected, or chunked Azure Speech fast transcription otherwise. Both Foundry
+    /// `maiRealtime` is selected, or chunked Azure Speech / Azure OpenAI transcription otherwise. All Foundry
     /// paths fall back to Phonon-2 automatically, so the local model stays loaded either way.
     private func makeSession(collector: AudioCollector, cleaner: Cleaner) -> DictationSession {
         guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else {
@@ -199,12 +199,15 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             trace("foundry fallback: %@", reason)
             if self.recording { self.foundryNote = " · Azure unavailable, using this Mac" }
         }
-        if FoundryConfig.isStreamingModel(model.foundryModel) {
+        switch model.foundryProtocol {
+        case .maiRealtime:
             return FoundryStreamingSession(resource: resource, model: model.foundryModel, collector: collector,
                                            cleaner: cleaner, fallback: transcriber, onFallback: onFallback)
+        case .speechFast, .openaiAudio:
+            let engine = FoundryEngine(resource: resource, model: model.foundryModel, proto: model.foundryProtocol,
+                                       fallback: transcriber, onFallback: onFallback)
+            return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner)
         }
-        let engine = FoundryEngine(resource: resource, model: model.foundryModel, fallback: transcriber, onFallback: onFallback)
-        return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner)
     }
 
     @objc private func openWindow() {
@@ -602,7 +605,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         recording = false; finishing = true
         timeout?.cancel(); timeout = nil
         teardownEngine()
-        setState("Transcribing on this Mac…"); setMenuBar(.transcribing)
+        let useFoundry = model.speechEngine == .foundry && FoundryConfig.resourceName(from: model.foundryResource) != nil
+        setState(useFoundry ? "Transcribing…" : "Transcribing on this Mac…"); setMenuBar(.transcribing)
         model.phase = .finishing
         let id = generation
         collector = nil
@@ -803,7 +807,11 @@ func trace(_ format: String, _ args: CVarArg...) {
 if let i = CommandLine.arguments.firstIndex(of: "--foundry-lookup"), CommandLine.arguments.count > i + 1 {
     let r = FoundryDiscovery.run(CommandLine.arguments[i + 1])
     if let res = r.resource { print("resource: \(res.name) · \(res.kind) · \(res.location) · subdomain \(res.subdomain.isEmpty ? "(none)" : res.subdomain)") }
-    for m in r.models { print("\(m.available ? "available " : "unavailable") \(m.name) (\(m.note)): \(m.detail)") }
+    if let w = r.warning { print("warning: \(w)") }
+    for m in r.models {
+        let src = m.source == .deployed ? "deployed" : "built-in"
+        print("\(m.available ? "available  " : "unavailable") [\(src) · \(m.proto.rawValue)] \(m.name) (\(m.note)): \(m.detail)")
+    }
     if let p = r.problem { print("problem: \(p)") }
     exit(r.models.contains { $0.available } ? 0 : 1)
 }
