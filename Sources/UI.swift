@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     @Published var speechEngine: SpeechEngineChoice { didSet { save(speechEngine.rawValue, "speechEngine") } }
     @Published var foundryResource: String { didSet { save(foundryResource, "foundryResource") } }
     @Published var foundryModel: String { didSet { save(foundryModel, "foundryModel") } }
+    @Published var foundryProtocol: FoundryProtocol { didSet { save(foundryProtocol.rawValue, "foundryProtocol") } }
     @Published private(set) var totalWords: Int
     @Published private(set) var totalSeconds: Double
     @Published private(set) var streak: Int
@@ -54,7 +55,11 @@ final class AppModel: ObservableObject {
         normalizeLevel = persist ? (d.object(forKey: "normalizeLevel") as? Bool ?? true) : true
         speechEngine = persist ? (SpeechEngineChoice(rawValue: d.string(forKey: "speechEngine") ?? "") ?? .local) : .local
         foundryResource = persist ? (d.string(forKey: "foundryResource") ?? "") : ""
-        foundryModel = persist ? (d.string(forKey: "foundryModel") ?? FoundryConfig.defaultModel) : FoundryConfig.defaultModel
+        let savedModel = persist ? (d.string(forKey: "foundryModel") ?? FoundryConfig.defaultModel) : FoundryConfig.defaultModel
+        foundryModel = savedModel
+        foundryProtocol = persist
+            ? (FoundryProtocol(rawValue: d.string(forKey: "foundryProtocol") ?? "") ?? FoundryConfig.inferredProtocol(forModel: savedModel))
+            : FoundryConfig.inferredProtocol(forModel: savedModel)
         totalWords = persist ? d.integer(forKey: "statWords") : 0
         totalSeconds = persist ? d.double(forKey: "statSeconds") : 0
         streak = persist ? d.integer(forKey: "statStreak") : 0
@@ -501,10 +506,67 @@ struct EnginePage: View {
     @State private var looking = false
     @State private var report: FoundryDiscovery.Report?
     @State private var pending: DispatchWorkItem?
+    @State private var customDeployment = ""
+    @State private var customProtocol: FoundryProtocol = .openaiAudio
+    @State private var probingCustom = false
+    @State private var customResult: FoundryDiscovery.ModelStatus?
+    @State private var customExpanded = false
+
+    private struct PickerChoice: Hashable {
+        let name: String
+        let proto: FoundryProtocol
+        let label: String
+    }
+
+    private var pickerChoices: [PickerChoice] {
+        var choices: [PickerChoice] = []
+        var seen: Set<String> = []
+        if let models = report?.models {
+            for m in models {
+                guard seen.insert(m.name.lowercased()).inserted else { continue }
+                let label = m.available ? "\(m.name) (\(m.proto.shortNote))" : "\(m.name) (not available)"
+                choices.append(PickerChoice(name: m.name, proto: m.proto, label: label))
+            }
+        }
+        for m in FoundryConfig.models {
+            guard seen.insert(m.name.lowercased()).inserted else { continue }
+            let proto = FoundryConfig.inferredProtocol(forModel: m.name)
+            choices.append(PickerChoice(name: m.name, proto: proto, label: m.name))
+        }
+        if !model.foundryModel.isEmpty, seen.insert(model.foundryModel.lowercased()).inserted {
+            choices.append(PickerChoice(name: model.foundryModel, proto: model.foundryProtocol,
+                                        label: "\(model.foundryModel) (\(model.foundryProtocol.shortNote))"))
+        }
+        return choices
+    }
+
+    private var modelSelection: Binding<String> {
+        Binding(
+            get: { model.foundryModel },
+            set: { newName in
+                model.foundryModel = newName
+                if let match = pickerChoices.first(where: { $0.name == newName }) {
+                    model.foundryProtocol = match.proto
+                } else {
+                    model.foundryProtocol = FoundryConfig.inferredProtocol(forModel: newName)
+                }
+            }
+        )
+    }
+
+    private var isSelectedReady: Bool {
+        if let r = report, r.models.contains(where: { $0.available && $0.name == model.foundryModel && $0.proto == model.foundryProtocol }) {
+            return true
+        }
+        if let c = customResult, c.available && c.name == model.foundryModel && c.proto == model.foundryProtocol {
+            return true
+        }
+        return false
+    }
 
     /// Paste the resource and stop typing: the lookup runs by itself after a short pause, and picks the best available model.
     private func scheduleLookUp() {
-        pending?.cancel(); report = nil
+        pending?.cancel(); report = nil; customResult = nil
         guard FoundryConfig.resourceName(from: model.foundryResource) != nil else { return }
         let work = DispatchWorkItem { lookUp() }
         pending = work
@@ -514,11 +576,64 @@ struct EnginePage: View {
     private func lookUp() {
         pending?.cancel()
         guard !looking, !model.foundryResource.isEmpty else { return }
-        looking = true; report = nil
+        looking = true; report = nil; customResult = nil
         FoundryDiscovery.lookUp(model.foundryResource) { r in
             report = r; looking = false
-            if let best = r.models.first(where: { $0.available }), !r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
+            let currentAvailable = r.models.contains(where: { $0.available && $0.name == model.foundryModel && $0.proto == model.foundryProtocol })
+            if !currentAvailable, let best = r.models.first(where: { $0.available }) {
                 model.foundryModel = best.name
+                model.foundryProtocol = best.proto
+            }
+        }
+    }
+
+    private func testCustomDeployment() {
+        guard !probingCustom, !model.foundryResource.isEmpty, !customDeployment.isEmpty else { return }
+        probingCustom = true; customResult = nil
+        let targetResource = report?.resource?.subdomain.isEmpty == false ? report!.resource!.subdomain : model.foundryResource
+        FoundryDiscovery.probeSingle(resource: targetResource, deployment: customDeployment, proto: customProtocol) { status in
+            customResult = status
+            probingCustom = false
+            if status.available {
+                model.foundryModel = status.name
+                model.foundryProtocol = status.proto
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func discoveryGroup(title: String, items: [FoundryDiscovery.ModelStatus], theme: Theme) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.muted).textCase(.uppercase)
+                    .padding(.top, 4)
+                ForEach(items) { m in
+                    let selected = model.foundryModel == m.name && model.foundryProtocol == m.proto
+                    Button {
+                        model.foundryModel = m.name
+                        model.foundryProtocol = m.proto
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: m.available ? "checkmark.circle.fill" : "xmark.circle")
+                                .foregroundStyle(m.available ? Theme.ok : Theme.warn)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(m.name) (\(m.note))").font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                Text(m.detail).font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            if selected {
+                                Text("Selected").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.ok)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Capsule().fill(Theme.ok.opacity(0.14)))
+                            }
+                        }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(selected ? theme.selection : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!m.available)
+                }
             }
         }
     }
@@ -534,53 +649,79 @@ struct EnginePage: View {
                 .pickerStyle(.segmented).labelsHidden()
                 Text(model.speechEngine == .local
                      ? "Phonon-2 runs on this Mac\u{2019}s Neural Engine. Audio never leaves the Mac."
-                     : "Audio is sent to your Azure AI Foundry resource (live over WebSocket for MAI-Transcribe-2-Streaming, or in chunks for MAI-Transcribe-2). If Azure fails (not signed in, offline, throttled), SaySo transcribes on this Mac instead.")
+                     : "Audio is sent to your Azure AI Foundry or Azure OpenAI resource (live over WebSocket for MAI-Transcribe-2-Streaming, or in chunks for MAI-Transcribe, Whisper, GPT-4o Transcribe, or any other deployed STT model). If Azure fails (not signed in, offline, throttled), SaySo transcribes on this Mac instead.")
                     .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
             if model.speechEngine == .foundry {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Azure AI Foundry resource").font(.system(size: 15, weight: .semibold))
-                    Text("Paste the resource name or its URL. SaySo checks it and picks the model for you. It signs in with your Azure CLI login (run `az login` once); no keys are stored.")
+                    Text("Paste the resource name or its URL. SaySo lists deployed speech-to-text models, checks built-in MAI-Transcribe models, and picks one for you. It signs in with your Azure CLI login (run `az login` once); no keys are stored.")
                         .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        TextField("my-resource or https://my-resource.cognitiveservices.azure.com", text: $model.foundryResource)
+                        TextField("my-resource or https://my-resource.openai.azure.com", text: $model.foundryResource)
                             .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced))
                             .onSubmit { lookUp() }
                             .onChange(of: model.foundryResource) { _ in scheduleLookUp() }
                         Button(looking ? "Checking…" : (report == nil ? "Look up models" : "Check again")) { lookUp() }
                             .buttonStyle(SoftButton()).disabled(looking || model.foundryResource.isEmpty)
                     }
-                    if let r = report, r.models.contains(where: { $0.available && $0.name == model.foundryModel }) {
-                        Label("Ready: dictation uses \(model.foundryModel) on \(r.resource?.name ?? "your resource")", systemImage: "checkmark.seal.fill")
+                    if isSelectedReady {
+                        let resName = report?.resource?.name ?? (FoundryConfig.resourceName(from: model.foundryResource) ?? "your resource")
+                        Label("Ready: dictation uses \(model.foundryModel) (\(model.foundryProtocol.shortNote)) on \(resName)", systemImage: "checkmark.seal.fill")
                             .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ok)
                     }
                     if let r = report {
                         if let res = r.resource {
                             Text("Found \(res.name) · \(res.kind) · \(res.location)").font(.system(size: 12)).foregroundStyle(theme.muted)
                         }
-                        ForEach(r.models) { m in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: m.available ? "checkmark.circle.fill" : "xmark.circle")
-                                    .foregroundStyle(m.available ? Theme.ok : Theme.warn)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(m.name) (\(m.note))").font(.system(size: 13, weight: .medium))
-                                    Text(m.detail).font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
+                        if let warning = r.warning {
+                            Label(warning, systemImage: "info.circle").font(.system(size: 12)).foregroundStyle(Theme.warn)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        discoveryGroup(title: "Deployed on this resource", items: r.models.filter { $0.source == .deployed }, theme: theme)
+                        discoveryGroup(title: "Built-in MAI-Transcribe", items: r.models.filter { $0.source == .builtIn }, theme: theme)
                         if let problem = r.problem {
                             Label(problem, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Theme.warn)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    Picker("Model", selection: $model.foundryModel) {
-                        ForEach(FoundryConfig.models, id: \.name) { m in
-                            let ok = report?.models.first(where: { $0.name == m.name })?.available
-                            Text(ok == false ? "\(m.name) (not available)" : m.name).tag(m.name)
+                    Picker("Model", selection: modelSelection) {
+                        ForEach(pickerChoices, id: \.name) { choice in
+                            Text(choice.label).tag(choice.name)
                         }
                     }
-                    .frame(maxWidth: 360)
+                    .frame(maxWidth: 420)
+                    DisclosureGroup("Custom deployment", isExpanded: $customExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Use any deployed speech-to-text model by deployment name if it isn\u{2019}t listed above.")
+                                .font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                TextField("Deployment name (e.g. whisper, gpt-4o-transcribe)", text: $customDeployment)
+                                    .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced))
+                                    .onSubmit { testCustomDeployment() }
+                                Button(probingCustom ? "Testing…" : "Test & use") { testCustomDeployment() }
+                                    .buttonStyle(SoftButton())
+                                    .disabled(probingCustom || model.foundryResource.isEmpty || customDeployment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                            Picker("Protocol", selection: $customProtocol) {
+                                ForEach(FoundryProtocol.allCases) { p in
+                                    Text(p.title).tag(p)
+                                }
+                            }
+                            .frame(maxWidth: 380)
+                            if let res = customResult {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: res.available ? "checkmark.circle.fill" : "xmark.circle")
+                                        .foregroundStyle(res.available ? Theme.ok : Theme.warn)
+                                    Text("\(res.name): \(res.detail)").font(.system(size: 12)).foregroundStyle(theme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.system(size: 13, weight: .medium))
                 }
                 .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
             }
