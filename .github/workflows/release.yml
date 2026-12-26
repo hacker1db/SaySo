@@ -11,6 +11,7 @@ concurrency: release
 jobs:
   release:
     runs-on: macos-15
+    environment: signing   # the signing secrets; only main and v* tags can use it (scripts/setup-signing.sh)
     env:
       VERSION: ${{ github.ref_name }}
     steps:

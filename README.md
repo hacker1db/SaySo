@@ -104,7 +104,7 @@ You can talk for as long as you need, for example to plan a project in a T3 Code
 
 - SaySo cuts the audio at natural pauses, about every 30 seconds, and transcribes each chunk in the background while you keep talking. Transcribed audio is removed from memory, so memory use stays flat over a long session.
 - The menu bar shows `● 12:34`. The status line shows the number of words captured so far, so you know it is working.
-- After each chunk, SaySo saves the transcript so far to a private file (`~/Library/Application Support/Sayso/unfinished-dictation.txt`, readable only by you). SaySo deletes this file when the text reaches your clipboard or when you cancel. If SaySo stops in the middle of a session, the next launch shows **Recover unfinished dictation** in the menu.
+- After each chunk, SaySo saves the transcript so far to a private file (`~/Library/Application Support/Sayso/unfinished-dictation.txt`, readable only by you). SaySo deletes this file when the text reaches your clipboard or when you cancel. If SaySo stops in the middle of a session, the next launch moves that text to `recovered-dictation.txt` and shows **Recover unfinished dictation** in the menu. It stays there until you recover it, whatever you dictate or cancel in the meantime.
 - A session that runs for **2 hours** stops automatically. This only catches a recording that someone left running. The transcript is copied, not pasted.
 
 ### Cleanup and custom words
@@ -188,7 +188,7 @@ In the 31-minute test, Tidy removed all 38 "um"s. The unfinished-dictation file 
 - Your shortcut, cleanup mode and custom words.
 - Three counters: words, minutes and streak.
 - The model and its signed compiled copy.
-- During a dictation only, the unfinished-dictation file.
+- During a dictation only, the unfinished-dictation file. After a crash, the recovered text until you collect it.
 
 SaySo keeps no audio and no transcript history. The last transcript stays in memory until you quit, and on the clipboard until something replaces it. Universal Clipboard and clipboard managers can keep a copy. SaySo does not read the text around the cursor and does not take screenshots.
 
@@ -250,11 +250,27 @@ git tag v0.2.0 && git push origin v0.2.0
 4. Publishes the GitHub release.
 5. Updates `Casks/sayso.rb` on `main`.
 
-The workflow needs these repository secrets. Set them once with `gh secret set`:
+### Signing secrets
+
+The signing secrets live in 1Password (CI/CD vault) and are copied to two GitHub **environments**, so a workflow on an arbitrary branch cannot read them:
+
+| Environment | Used by | Protection |
+|---|---|---|
+| `signing` | releases, and the nightly from `main` | only `main` and `v*` tags |
+| `signing-branch` | a nightly of any other branch | only `main`'s workflow file, and a reviewer must approve each run |
+
+Only repository admins can create, move or delete `v*` tags. The nightly builds a branch in a job that has no secrets, and a second job signs the finished app.
+
+Set all of this up, or update it after changing a secret (needs `gh` as a repository admin, and `op`):
+
+```sh
+scripts/setup-signing.sh
+scripts/setup-signing.sh --remove-repo-secrets   # also delete repository-level copies, once a nightly has worked
+```
 
 | Secret | Value |
 |---|---|
-| `MACOS_CERT_P12` | base64 of your **Developer ID Application** certificate, exported from Keychain Access as a `.p12` file: `base64 -i cert.p12 \| gh secret set MACOS_CERT_P12` |
+| `MACOS_CERT_P12` | base64 of your **Developer ID Application** certificate, exported from Keychain Access as a `.p12` file: `base64 -i cert.p12` |
 | `MACOS_CERT_PASSWORD` | the password you set when you exported the `.p12` |
 | `APPLE_ID` | your Apple developer account email |
 | `APPLE_TEAM_ID` | your 10-character Team ID (developer.apple.com › Membership) |

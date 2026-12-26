@@ -283,26 +283,6 @@ final class DownloadGate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// The transcript of a dictation in progress, saved after every chunk so a crash, force quit or restart cannot lose a long
-/// session. It lives in ~/Library/Application Support/Sayso/unfinished-dictation.txt (owner-only), and is deleted as soon as
-/// the transcript reaches the clipboard or the dictation is cancelled. On the next launch SaySo offers to recover it.
-enum Draft {
-    static var url: URL {
-        AppInfo.supportURL.appendingPathComponent("unfinished-dictation.txt")
-    }
-    static func save(_ text: String) {
-        guard !text.isEmpty else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Data(text.utf8).write(to: url, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-    static func load() -> String? {
-        guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return nil }
-        return text
-    }
-    static func clear() { try? FileManager.default.removeItem(at: url) }
-}
-
 /// Per-chunk cleanup. `prepare` (Off: unchanged, Tidy/Clarify: tidied and, optionally, spoken corrections applied) and `finish`
 /// (custom words) are instant, so every chunk is usable at once. `refine` (Clarify only) is slow and best-effort: it takes the
 /// prepared text and returns the final text (custom words included), and the stream swaps it in when it arrives in time.

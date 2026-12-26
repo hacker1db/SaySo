@@ -100,7 +100,10 @@ struct TapGesture {
 
     var maxTap: TimeInterval = 0.35    // longest press that still counts as a tap
     var maxGap: TimeInterval = 0.45    // longest pause between the two taps of a double-tap
-    var holdDelay: TimeInterval = 0.35 // how long the trigger must be held alone to start hold-to-talk (matches maxTap: no dead zone)
+    /// How long the trigger must be held alone to start hold-to-talk. Longer than `maxTap` by more than `holdTolerance`, so one
+    /// press is never both: at equal limits, releasing a slow tap started a recording and ended it in the same moment.
+    var holdDelay: TimeInterval = 0.40
+    static let holdTolerance: TimeInterval = 0.01   // the timer may fire slightly early
     private(set) var holdActive = false
     /// A trigger key is currently down (as far as the recognizer knows).
     var isPressed: Bool { downAt != nil }
@@ -165,7 +168,7 @@ struct TapGesture {
 
     /// Called `holdDelay` after a press. Starts hold-to-talk if the trigger is still held alone and nothing is listening.
     mutating func holdCheck(at t: TimeInterval, active: Bool) -> Output {
-        guard let down = downAt, !spoiled, !active, !holdActive, !startedOnDown, t - down >= holdDelay - 0.01 else { return .none }
+        guard let down = downAt, !spoiled, !active, !holdActive, !startedOnDown, t - down >= holdDelay - Self.holdTolerance else { return .none }
         holdActive = true; lastTapUp = nil
         return .start
     }
