@@ -114,10 +114,21 @@ Open **SaySo › Cleanup**:
 | Mode | What it does |
 |---|---|
 | **Off** | Pastes exactly what Phonon-2 heard |
-| **Tidy** (default) | Removes filler sounds (um, uh, er, hmm), repeated words ("the the") and short restarts ("I want I want to"), and fixes capitals and spacing. It runs instantly and does not change any other words. "Like" and "you know" stay, because they often carry meaning. |
-| **Clarify** | Runs Tidy right away. Then Apple's on-device foundation model rewrites each chunk in the background so it reads clearly, and keeps your meaning, names and numbers. Apple's model takes about 15–40 s for each 30-second chunk. When you stop, SaySo waits **at most 4 s** for rewrites that are still running. Any chunk that is not ready by then keeps its Tidy text, so the wait after you stop stays short. Clarify needs Apple Intelligence on macOS 26. If the model is not available, refuses, or returns text that is much shorter or longer than the input, SaySo uses the Tidy text. |
+| **Tidy** (default) | Removes filler sounds (um, uh, er, hmm), repeated words ("the the") and short restarts ("I want I want to"), and fixes capitals and spacing. It runs instantly and does not change any other words. "Like" and "you know" stay, because they often carry meaning, and so do answers like "uh-huh" and "mm-hmm", all-caps words like "ER", units like "5 mm", deliberate repeats ("very very", "no no no", "had had") and names like "Walla Walla". |
+| **Clarify** | Runs Tidy right away. Then Apple's on-device foundation model rewrites the text in pieces of 25–40 words in the background so it reads clearly, and keeps your meaning, names and numbers. Choose how long SaySo waits for rewrites after you stop (**Don't wait**, 1, 2 or 4 s; default 2 s). SaySo learns how fast the model is on your Mac and skips pieces that would not finish in time, so the wait never runs over. A piece keeps its Tidy text when it is not ready, when the model is not available or refuses, or when the rewrite changes a number, drops a name or a run of words, reads like an assistant's reply, or shares too few words with the input. Clarify needs Apple Intelligence on macOS 26. |
 
-**Custom words** have one rule per line in the form `heard => wanted`, for example `say so => SaySo` or `cube control => kubectl`. The rules match whole words and ignore case. They apply in every mode.
+**Spoken corrections** (on by default in Tidy and Clarify) apply corrections you make out loud. "Scratch that", "delete that" or "strike that" between punctuation removes the sentence or clause before it ("Send it to Bob, scratch that, send it to Alice" → "Send it to Alice"). A day, month, time or number corrected by another of the same kind keeps the new one ("Tuesday, no, Wednesday" → "Wednesday", "at 3, I mean 4" → "at 4").
+
+**Custom words** have one rule per line in the form `heard => wanted`, for example `say so => SaySo` or `cube control => kubectl`. The rules match whole words and ignore case. They apply in every mode. Clarify also tells the model to spell the `wanted` words exactly as written.
+
+### Audio preparation
+
+Before transcription, SaySo prepares the audio on your Mac, for either speech engine (**SaySo › Speech engine › Audio**):
+
+- A high-pass filter removes DC offset and rumble below about 40 Hz.
+- Chunks are cut in pauses 12–30 s apart (15–35 s for MAI-Transcribe-2-Streaming), so no word is split across chunks.
+- **Trim silence** (on by default) drops the silence before your first word and after your last, including the click of the stop key, and shortens pauses longer than 0.8 s to 0.3 s. With MAI-Transcribe-2-Streaming, silence is not sent at all.
+- **Even out a quiet microphone** (on by default) raises quiet speech toward −23 dBFS, by at most +18 dB and never to clipping. It is skipped while **Isolate my voice** is on.
 
 ### Speech engine (optional Azure AI Foundry)
 
@@ -199,7 +210,7 @@ The app binary also runs some checks from a terminal. Replace `$APP` with `/Appl
 | Command | Purpose |
 |---|---|
 | `$APP --transcribe <audio>` | Transcribes a file (any format AVFoundation reads, up to 2 h). Use it to check the model install. |
-| `$APP --stream-test <audio> [speed] [off\|tidy\|clarify]` | Plays a file into the live dictation path at `speed`× real time. Prints progress, the wait after stopping, and the transcript. |
+| `$APP --stream-test <audio> [speed] [off\|tidy\|clarify] [prep\|noprep]` | Plays a file into the live dictation path at `speed`× real time. Prints progress, the wait after stopping, and the transcript. `noprep` skips audio preparation, for comparison. |
 | `$APP --self-test <seconds>` | Records from the microphone for that many seconds through the full app path. |
 | `$APP --render-previews <dir>` | Renders the window and pill to PNG files. |
 | `$APP --foundry-lookup <resource>` | Runs **Look up models** for a Foundry resource and prints the result. |
@@ -210,14 +221,15 @@ Logs are in `~/Library/Logs/Sayso.log`.
 
 ```sh
 ./scripts/build.sh   # SwiftPM release build → build/Sayso.app, signed
-./scripts/test.sh    # shortcut, statistics and cleanup tests, plus the network check
+./scripts/test.sh    # shortcut, statistics, cleanup, audio preparation and Clarify-check tests, plus the network check
 ```
 
 The main source files:
 - `Sources/Transcriber.swift`: model download, loading, the streaming dictation pipeline and cleanup wiring.
 - `Sources/ModelCache.swift`: the signed compiled model.
-- `Sources/TextCleanup.swift`: Tidy and custom words.
-- `Sources/Clarifier.swift`: Clarify.
+- `Sources/TextCleanup.swift`: Tidy, spoken corrections and custom words.
+- `Sources/AudioPrep.swift`: high-pass filter, speech detection, silence trimming, level and pause-aligned chunking.
+- `Sources/Clarifier.swift`: Clarify; `Sources/ClarifyGuard.swift`: how its rewrites are split and checked.
 - `Sources/main.swift`: the app.
 - `Sources/UI.swift`: the windows.
 
