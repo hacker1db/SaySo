@@ -10,7 +10,14 @@ enum AzureCLI {
     static let managementScope = "https://management.azure.com/.default"
     private static let lock = NSLock()
     private static var cache: [String: (token: String, expires: Date)] = [:]
-    private static var realtimeScope = aiScope
+    private static let scopeDefaultsKey = "foundryRealtimeScope"
+    /// The scope the Realtime WebSocket last accepted, remembered across launches so the first dictation does not try the
+    /// wrong one first (a failed `az` call or a 401 handshake costs a second or more).
+    private static var realtimeScope: String = {
+        let saved = UserDefaults.standard.string(forKey: scopeDefaultsKey)
+        return saved == speechScope ? speechScope : aiScope
+    }()
+    private static let prefetchQueue = DispatchQueue(label: "sayso.azure.prefetch", qos: .utility)
 
     static var path: String? {
         ["/opt/homebrew/bin/az", "/usr/local/bin/az", "/usr/bin/az"].first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -21,7 +28,18 @@ enum AzureCLI {
     }
 
     static func setPreferredRealtimeScope(_ scope: String) {
-        lock.lock(); realtimeScope = scope; lock.unlock()
+        lock.lock(); let changed = realtimeScope != scope; realtimeScope = scope; lock.unlock()
+        if changed { UserDefaults.standard.set(scope, forKey: scopeDefaultsKey) }
+    }
+
+    /// Fetches (and caches) a token for `scope` in the background, so the next dictation does not wait about a second for `az`.
+    /// Only called while the Azure AI Foundry engine is selected. Failures are ignored here; the dictation reports them.
+    static func prefetch(scope: String) {
+        prefetchQueue.async {
+            let started = uptimeMs()
+            do { _ = try token(scope: scope); trace("azure token ready in %.0f ms", uptimeMs() - started) }
+            catch { trace("azure token prefetch failed: %@", error.localizedDescription) }
+        }
     }
 
     /// A bearer token for `scope`. Blocks while `az` runs (about a second on a cache miss), so call it off the main thread.
@@ -188,11 +206,13 @@ final class FoundryStreamingSession: DictationSession {
 
     private let resource: String
     private let model: String
-    private let collector: AudioCollector
+    private var collector: AudioCollector?
     private let cleaner: Cleaner
     private let fallback: SpeechEngine
     private let onFallback: (String) -> Void
-    private let prep: AudioPrep.Options
+    private var connectStarted = false
+    private var connectAt = 0.0
+    private var prep: AudioPrep.Options
     private let connectQueue = DispatchQueue(label: "sayso.foundry.realtime", qos: .userInitiated)
 
     private var task: URLSessionWebSocketTask?   // AzureGate
@@ -231,7 +251,9 @@ final class FoundryStreamingSession: DictationSession {
     private static let lookaheadSamples = AudioPrep.padFrames * AudioPrep.frameSamples
     private static let finishGraceSeconds = 6.0
 
-    init(resource: String, model: String, collector: AudioCollector, cleaner: Cleaner = .none,
+    /// `collector` may be nil when the session is created before the microphone is running: call `beginHandshake()` right away so the
+    /// token and WebSocket handshake overlap with audio engine setup, then `attach(_:prep:)` and `start()` once audio flows.
+    init(resource: String, model: String, collector: AudioCollector? = nil, cleaner: Cleaner = .none,
          fallback: SpeechEngine, onFallback: @escaping (String) -> Void, prep: AudioPrep.Options = .off) {
         self.resource = resource
         self.model = model
@@ -242,11 +264,22 @@ final class FoundryStreamingSession: DictationSession {
         self.prep = prep
     }
 
+    /// Starts fetching the token and opening the WebSocket. Safe to call more than once.
+    func beginHandshake() {
+        guard !connectStarted, !cancelled else { return }
+        connectStarted = true; connectAt = uptimeMs()
+        openSession(scope: currentScope)
+    }
+
+    /// Audio preparation is decided once the microphone is running (voice isolation turns normalization off).
+    func attach(_ collector: AudioCollector, prep: AudioPrep.Options) { self.collector = collector; self.prep = prep }
+
     func start() {
         tickTimer = Timer.scheduledTimer(withTimeInterval: Self.tickSeconds, repeats: true) { [weak self] _ in
             self?.pumpAudio(flushAll: false)
         }
-        openSession(scope: currentScope)
+        beginHandshake()
+        pumpAudio(flushAll: false)
     }
 
     private func openSession(scope: String) {
@@ -330,7 +363,7 @@ final class FoundryStreamingSession: DictationSession {
             sendJSON(FoundryConfig.realtimeSessionUpdate(model: model), on: ws)
         case .sessionUpdated:
             state = .ready
-            trace("foundry realtime session ready (%@)", model)
+            trace("foundry realtime session ready in %.0f ms (%@)", uptimeMs() - connectAt, model)
             pumpAudio(flushAll: false)
         case .bufferCommitted:
             break
@@ -343,7 +376,7 @@ final class FoundryStreamingSession: DictationSession {
             currentDeltas = ""
             let end = pendingCommitEnds.isEmpty ? sentSamples : pendingCommitEnds.removeFirst()
             committedSamples = max(committedSamples, end)
-            collector.discard(before: committedSamples)
+            collector?.discard(before: committedSamples)
             recordSegment(raw)
             if finishing && pendingCommitEnds.isEmpty {
                 finishTimeout?.cancel(); finishTimeout = nil
@@ -358,7 +391,7 @@ final class FoundryStreamingSession: DictationSession {
     }
 
     private func pumpAudio(flushAll: Bool, until limit: Int? = nil) {
-        guard !cancelled, state == .ready, let ws = task else { return }
+        guard !cancelled, state == .ready, let ws = task, let collector = collector else { return }
         if prep.enabled { pumpPrepared(flushAll: flushAll, until: limit ?? collector.count, on: ws); return }
         let n = limit ?? collector.count
         let minSize = flushAll ? 1 : Self.minChunkSamples
@@ -383,6 +416,7 @@ final class FoundryStreamingSession: DictationSession {
     /// Sends speech and skips silence, judging each 30 ms frame against the last few seconds; commits a turn once 15 s have
     /// gone by and you pause, or at 35 s whatever happens.
     private func pumpPrepared(flushAll: Bool, until n: Int, on ws: URLSessionWebSocketTask) {   // AzureGate
+        guard let collector = collector else { return }
         let size = AudioPrep.frameSamples
         let contextStart = Self.frameCeil(max(committedSamples, sentSamples - 5 * Self.rate))
         let energies = collector.energies(contextStart..<n)
@@ -415,7 +449,7 @@ final class FoundryStreamingSession: DictationSession {
             sentSinceCommit = 0
         } else if sentSinceCommit == 0 && pendingCommitEnds.isEmpty {
             committedSamples = sentSamples
-            collector.discard(before: committedSamples)
+            collector?.discard(before: committedSamples)
         }
         commitMark = sentSamples
     }
@@ -424,7 +458,7 @@ final class FoundryStreamingSession: DictationSession {
     /// silence before you stopped is not sent.
     private func trimmedEnd(_ n: Int) -> Int {
         let start = Self.frameCeil(max(committedSamples, n - 10 * Self.rate))
-        guard start < n else { return n }
+        guard start < n, let collector = collector else { return n }
         let energies = collector.energies(start..<n)
         guard let range = AudioPrep.trimRange(energies, count: n - start) else { return max(sentSamples, start) }
         return max(sentSamples, min(n, start + range.upperBound))
@@ -472,6 +506,7 @@ final class FoundryStreamingSession: DictationSession {
     }
 
     private func fallbackRemainingAudio() {
+        guard let collector = collector else { deliverIfDone(); return }
         let n = collector.count
         guard n > committedSamples, n >= 8_000 else {
             committedSamples = n
@@ -517,7 +552,7 @@ final class FoundryStreamingSession: DictationSession {
         tickTimer?.invalidate(); tickTimer = nil
         finishing = true
         done = completion
-        let n = collector.count
+        let n = collector?.count ?? 0
         trace("foundry realtime finish: %d samples, %d committed, %d silent skipped, state: %@", n, committedSamples, skippedSamples, "\(state)")
         cleaner.stopped()
         if cleaner.refine != nil {
@@ -531,7 +566,7 @@ final class FoundryStreamingSession: DictationSession {
         }
         if n < 8_000 && texts.isEmpty {
             closeSocket()
-            collector.discard(before: n)
+            collector?.discard(before: n)
             deliverIfDone()
             return
         }

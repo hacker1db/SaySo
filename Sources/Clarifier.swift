@@ -134,12 +134,13 @@ enum Clarifier {
     }
     #endif
 
-    /// Loads the model ahead of the first chunk so the first rewrite does not also pay the start-up cost.
+    /// Loads the model ahead of the first chunk so the first rewrite does not also pay the start-up cost. Runs off the main
+    /// thread (checking availability and creating a session can take a while), so it never delays starting a dictation.
     static func prewarm(_ job: ClarifyJob) {
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *), availability.ok {
-            let instructions = instructions(glossary: job.glossary)
-            DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async {
+            if #available(macOS 26.0, *), availability.ok {
+                let instructions = instructions(glossary: job.glossary)
                 let session = newSession(instructions)
                 lock.lock(); warmSession = (instructions, session); lock.unlock()
             }
