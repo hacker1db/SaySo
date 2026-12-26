@@ -1,6 +1,12 @@
-# Use Azure AI Foundry (MAI-Transcribe) with SaySo
+# Use Azure AI Foundry with SaySo
 
-SaySo transcribes on your Mac by default. If your team has an Azure AI Foundry resource, SaySo can send dictation to Microsoft's **MAI-Transcribe-2-Streaming** (live WebSocket streaming) or **MAI-Transcribe-2** (fast transcription) model instead. You keep everything else: the shortcut, streaming, cleanup and custom words.
+SaySo transcribes on your Mac by default. If your team has an Azure AI Foundry (**AIServices**), **Azure OpenAI**, or **Azure Speech** resource, SaySo can send dictation to **any speech-to-text model** on that resource:
+
+- **Deployed OpenAI-compatible STT models** (`openaiAudio`): **Whisper**, **GPT-4o Transcribe**, **GPT-4o Mini Transcribe**, **GPT-4o Transcribe Diarize**, or any custom deployment exposed over `/openai/deployments/<deployment>/audio/transcriptions`
+- **Built-in MAI-Transcribe-2-Streaming** (`maiRealtime`): live WebSocket streaming over `/mai/v1/realtime`
+- **Built-in MAI-Transcribe-2 / 1.5** (`speechFast`): Azure Speech fast transcription
+
+You keep everything else: the shortcut, streaming, cleanup and custom words.
 
 ## Set up SaySo (2 steps)
 
@@ -26,10 +32,12 @@ SaySo stores no keys. It uses your Azure CLI login, gets a short-lived Microsoft
 | Check | How |
 |---|---|
 | The resource exists and you can see it | Azure Resource Graph, across every subscription your `az login` can see |
-| It can run MAI-Transcribe | Its type is **AIServices** (Foundry) or **SpeechServices**, it has a **custom subdomain**, and it's in a supported region (`centralus`, `eastus2`, `southeastasia`, `swedencentral` for **MAI-Transcribe-2-Streaming**; `centralindia`, `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2` for **MAI-Transcribe-2** / **1.5**) |
-| You're allowed to use each model | SaySo probes each model available in that region with one second of silence (**MAI-Transcribe-2-Streaming** over `wss://<resource>.services.ai.azure.com/mai/v1/realtime`, and **MAI-Transcribe-2** / **1.5** over fast transcription) |
+| It can run speech-to-text | Its type is **AIServices** (Foundry), **OpenAI**, or **SpeechServices**, and it has a **custom subdomain** |
+| Deployed STT models | ARM `GET /deployments?api-version=2024-10-01` lists deployments whose model name or capabilities match speech-to-text (e.g. `whisper`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`). If your login lacks ARM list permission (403), SaySo shows a non-fatal warning and still checks built-in MAI models or lets you enter a custom deployment name. |
+| Built-in MAI-Transcribe models | On **AIServices** and **SpeechServices** resources in a supported region (`centralus`, `eastus2`, `southeastasia`, `swedencentral` for **MAI-Transcribe-2-Streaming**; `centralindia`, `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2` for **MAI-Transcribe-2** / **1.5**) |
+| You're allowed to use each model | SaySo probes each discovered deployment and eligible built-in MAI model concurrently with one second of silence |
 
-Microsoft has no API that lists which MAI models a resource can use, so the silent test is how SaySo finds out. Each model shows **Available** or a reason. To run the same check from Terminal:
+You can also expand **Custom deployment** in **Speech engine**, type any deployment name, choose its protocol (`OpenAI Audio`, `Azure Speech fast transcription`, or `MAI Realtime`), and click **Test & use**. To run the lookup from Terminal:
 
 ```sh
 /Applications/Sayso.app/Contents/MacOS/Sayso --foundry-lookup zerobit-speech
@@ -46,9 +54,15 @@ SaySo sends each ~30 seconds of speech to Azure while you talk.
 
 ## Privacy
 
-With **Azure AI Foundry** selected, your dictation audio goes to *your organization's* Azure resource, at `wss://<resource>.services.ai.azure.com/mai/v1/realtime` (for **MAI-Transcribe-2-Streaming**) or `https://<resource>.cognitiveservices.azure.com` (for **MAI-Transcribe-2** / **1.5**). It goes nowhere else.
+With **Azure AI Foundry** selected, your dictation audio goes to *your organization's* Azure resource, at:
 
-- SaySo's network check (`scripts/check-network.sh`, run in CI) allows only Azure Resource Manager (for the lookup), `*.cognitiveservices.azure.com`, and `wss://*.services.ai.azure.com/mai/v1/realtime`.
+- `https://<resource>.openai.azure.com/openai/deployments/<deployment>/audio/transcriptions` (for **Whisper**, **GPT-4o Transcribe**, and other OpenAI-compatible STT deployments)
+- `wss://<resource>.services.ai.azure.com/mai/v1/realtime` (for **MAI-Transcribe-2-Streaming**)
+- `https://<resource>.cognitiveservices.azure.com` (for **MAI-Transcribe-2** / **1.5**)
+
+It goes nowhere else.
+
+- SaySo's network check (`scripts/check-network.sh`, run in CI) allows only Azure Resource Manager (for the resource & deployment lookup), `*.cognitiveservices.azure.com`, `*.openai.azure.com`, and `wss://*.services.ai.azure.com/mai/v1/realtime`.
 - Microsoft's handling of the audio is described in [Data, privacy, and security for Speech to text](https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/speech-service/speech-to-text/data-privacy-security).
 
 Switch back to **On this Mac (Phonon-2)** at any time, and no audio leaves the Mac.
@@ -90,8 +104,8 @@ az role assignment create --role "Cognitive Services Speech User" --scope "$SCOP
 Role assignments can take a few minutes to apply. Then send people the resource name (`zerobit-speech`) and the [2 steps](#set-up-sayso-2-steps) above.
 
 Notes:
-- **Cognitive Services Speech User** is the smallest role that can transcribe. Owner, Contributor and Cognitive Services Contributor **can't** call the transcription API.
-- An existing Foundry resource works if it is **AIServices** in a supported region and has a custom subdomain. Many existing resources were created without one, and Microsoft doesn't allow adding it later, so create a new resource in that case.
+- **Cognitive Services OpenAI User** is the smallest role for deployed OpenAI STT models (`whisper`, `gpt-4o-transcribe`). **Cognitive Services Speech User** is for MAI fast transcription, and **Azure AI User** (or **Cognitive Services User**) is for MAI Realtime streaming. Owner and Contributor **can't** call data-plane transcription APIs without a data-plane role.
+- An existing Foundry or OpenAI resource works in **any region** for deployed STT models as long as it has a custom subdomain. Built-in MAI-Transcribe models require an **AIServices** or **SpeechServices** resource in a supported MAI region.
 - SaySo uses no API keys, so you don't have to share any.
 
 ## Troubleshooting
