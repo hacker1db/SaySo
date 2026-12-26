@@ -162,7 +162,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         dockItem = item("Always show Dock icon", action: #selector(toggleDock))
         applyDockPolicy()
         _ = item("Copy last transcript", action: #selector(copyLast))
-        if Draft.load() != nil { recoverItem = item("Recover unfinished dictation", action: #selector(recoverDraft)) }
+        Draft.keepInterrupted()   // before any dictation can write to the live draft
+        if Draft.recoverable() != nil { recoverItem = item("Recover unfinished dictation", action: #selector(recoverDraft)) }
         _ = item("Show last transcript…", action: #selector(showLast))
         menu.addItem(.separator())
         let quitItem = item("Quit \(AppInfo.name) completely", action: #selector(quit))
@@ -627,8 +628,10 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     /// Pre-creates and prepares one stopped AVAudioEngine off the main thread so the next dictation skips engine setup.
     /// Never runs until Microphone permission is already authorized, so it never triggers an unsolicited prompt.
+    /// Not with voice isolation: a voice-processing engine claims the headset for a call, and just existing can switch Bluetooth
+    /// headphones to call quality, so that engine is built for each dictation and released right after it.
     private func prewarmEngine() {
-        guard !recording, !starting,
+        guard !recording, !starting, !voiceIsolation,
               hungSetups < Self.maxHungSetups,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         let queue = audioQueue
@@ -664,7 +667,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             activeEngine.stop()
             if hadTap { activeInput?.removeTap(onBus: 0) }
             if let drained = drained { DispatchQueue.main.async(execute: drained) }
-            if keepWarm, let activeInput = activeInput, let activePool = activePool {
+            if keepWarm, !activeIsolation, let activeInput = activeInput, let activePool = activePool {
                 activeEngine.prepare()
                 activePool.store(activeEngine, input: activeInput, voiceIsolation: activeIsolation)
             }
@@ -1009,9 +1012,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func recoverDraft() {
-        guard let text = Draft.load() else { recoverItem?.isHidden = true; return }
+        guard let text = Draft.recoverable() else { recoverItem?.isHidden = true; return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
-        lastTranscript = text; Draft.clear(); recoverItem?.isHidden = true
+        lastTranscript = text; Draft.clearRecoverable(); recoverItem?.isHidden = true
         setState("Recovered dictation copied · ⌘V to paste")
     }
 
@@ -1051,7 +1054,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     /// menu, and damaged files are deleted so the download is offered again.
     private func startPreload(then done: ((Error?) -> Void)? = nil) {
         guard !speechLoading && !speechReady else { return }
-        if Draft.load() != nil { trace("an unfinished dictation can be recovered from the menu") }
+        if Draft.recoverable() != nil { trace("an unfinished dictation can be recovered from the menu") }
         speechLoading = true; speechError = nil
         // A compiled, signed copy on disk means this is not the first run: the load is still fully verified, but dictation can
         // start right away (see toggle()). Only a first-run compile keeps the "preparing" message and blocks recording.
@@ -1144,6 +1147,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--stream-test"), CommandLine.ar
     let speed = CommandLine.arguments.count > i + 2 ? Double(CommandLine.arguments[i + 2]) ?? 1 : 1
     let mode = CommandLine.arguments.count > i + 3 ? CleanupMode(rawValue: CommandLine.arguments[i + 3]) ?? .off : .off
     let prep: AudioPrep.Options = CommandLine.arguments.count > i + 4 && CommandLine.arguments[i + 4] == "noprep" ? .off : AudioPrep.Options()
+    Draft.folder = FileManager.default.temporaryDirectory.appendingPathComponent("sayso-stream-test-\(ProcessInfo.processInfo.processIdentifier)")
     MainActor.assumeIsolated {
         do {
             let samples = try FileSource(url: URL(fileURLWithPath: CommandLine.arguments[i + 1])).readAll()

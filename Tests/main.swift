@@ -16,20 +16,28 @@ check(g.triggerUp(at: 0.38, active: true) == .none, "releasing the tap that star
 check(g.triggerDown(at: 5.00, keyCode: 54, active: true) == .none, "press while listening waits for release")
 check(g.triggerUp(at: 5.10, active: true) == .stop, "single tap stops while listening")
 
-// Hold-to-talk (0.35 s, matching maxTap so there is no dead zone).
+// Hold-to-talk (0.40 s, clearly past the longest tap).
 var h = TapGesture()
-h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.35, active: false) == .start, "holding alone starts at 0.35 s")
+h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.40, active: false) == .start, "holding alone starts at 0.40 s")
 check(h.triggerUp(at: 2.0, active: true) == .stop, "releasing a hold finishes")
 h = TapGesture()
-h.triggerDown(at: 0, keyCode: 54); _ = h.holdCheck(at: 0.35, active: false)
+h.triggerDown(at: 0, keyCode: 54); _ = h.holdCheck(at: 0.40, active: false)
 check(h.otherInput() == .cancel, "⌘+key during hold cancels")
 check(h.triggerUp(at: 0.8, active: false) == .none, "release after cancelled hold does nothing")
 h = TapGesture()
-h.triggerDown(at: 0, keyCode: 54); h.otherInput(); check(h.holdCheck(at: 0.35, active: false) == .none, "⌘C held is not hold-to-talk")
+h.triggerDown(at: 0, keyCode: 54); h.otherInput(); check(h.holdCheck(at: 0.40, active: false) == .none, "⌘C held is not hold-to-talk")
 h = TapGesture()
-h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.35, active: true) == .none, "hold while listening does nothing")
+h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.40, active: true) == .none, "hold while listening does nothing")
 h = TapGesture()
 h.triggerDown(at: 0, keyCode: 54); check(h.holdCheck(at: 0.2, active: false) == .none, "short press is not a hold")
+// No press length is both a tap and a hold: whatever still counts as a tap must not start hold-to-talk.
+for ms in stride(from: 10, through: 600, by: 5) {
+    let t = Double(ms) / 1000
+    var tap = TapGesture(), hold = TapGesture()
+    tap.triggerDown(at: 0, keyCode: 54); let isTap = tap.triggerUp(at: t, active: true) == .stop
+    hold.triggerDown(at: 0, keyCode: 54); let isHold = hold.holdCheck(at: t, active: false) == .start
+    check(!(isTap && isHold), "a \(ms) ms press is both a tap and a hold")
+}
 
 // Slow second tap does not start.
 g = TapGesture()
@@ -71,7 +79,7 @@ check(g.triggerUp(at: 5.08, active: false) == .none, "first recovered tap arms c
 check(g.triggerDown(at: 5.20, keyCode: 54) == .start, "second tap after lost key-up starts immediately")
 
 // Timing defaults: hold starts as soon as a press stops being a tap; a slightly longer gap allowed between taps.
-check(TapGesture().holdDelay == 0.35 && TapGesture().maxTap == 0.35 && TapGesture().maxGap == 0.45, "gesture timing defaults")
+check(TapGesture().holdDelay == 0.40 && TapGesture().maxTap == 0.35 && TapGesture().maxGap == 0.45, "gesture timing defaults")
 g = TapGesture()
 check(!g.isPressed, "idle gesture is not pressed")
 g.triggerDown(at: 0, keyCode: 54); check(g.isPressed, "pressed after key-down")
@@ -392,4 +400,16 @@ let runOn = Array(repeating: "word", count: 90).joined(separator: " ")
 check(ClarifyGuard.pieces(runOn).allSatisfy { ClarifyGuard.words($0).count <= 40 }, "run-on sentence split")
 
 if failures > 0 { print("\(failures) checks failed"); exit(1) }
+// Crash recovery: text left by an earlier run survives anything a new dictation does.
+Draft.folder = FileManager.default.temporaryDirectory.appendingPathComponent("sayso-draft-tests-\(UUID().uuidString)")
+Draft.keepInterrupted(); check(Draft.recoverable() == nil, "nothing to recover on a clean launch")
+Draft.save("lost in a crash"); Draft.keepInterrupted()
+check(Draft.recoverable() == "lost in a crash" && !FileManager.default.fileExists(atPath: Draft.url.path), "launch moves the draft aside")
+Draft.clear(); check(Draft.recoverable() == "lost in a crash", "cancelling a new dictation keeps the recovered text")
+Draft.save("new dictation"); check(Draft.recoverable() == "lost in a crash", "a new dictation does not overwrite it")
+Draft.keepInterrupted(); check(Draft.recoverable() == "lost in a crash\n\nnew dictation", "a second crash keeps both")
+check((try? FileManager.default.attributesOfItem(atPath: Draft.recoveredURL.path)[.posixPermissions] as? Int) == 0o600, "owner-only")
+Draft.clearRecoverable(); check(Draft.recoverable() == nil, "recovering removes it")
+try? FileManager.default.removeItem(at: Draft.folder)
+
 print("Tests: all checks passed")
