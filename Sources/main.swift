@@ -190,9 +190,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     /// The dictation session for a new recording: Phonon-2 locally, Azure AI Foundry Realtime WebSocket when
     /// `maiRealtime` is selected, or chunked Azure Speech / Azure OpenAI transcription otherwise. All Foundry
     /// paths fall back to Phonon-2 automatically, so the local model stays loaded either way.
-    private func makeSession(collector: AudioCollector, cleaner: Cleaner) -> DictationSession {
+    private func makeSession(collector: AudioCollector, cleaner: Cleaner, prep: AudioPrep.Options) -> DictationSession {
         guard model.speechEngine == .foundry, let resource = FoundryConfig.resourceName(from: model.foundryResource) else {
-            return DictationStream(transcriber: transcriber, collector: collector, cleaner: cleaner)
+            return DictationStream(transcriber: transcriber, collector: collector, cleaner: cleaner, prep: prep)
         }
         let onFallback: (String) -> Void = { [weak self] reason in
             guard let self = self else { return }
@@ -202,11 +202,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         switch model.foundryProtocol {
         case .maiRealtime:
             return FoundryStreamingSession(resource: resource, model: model.foundryModel, collector: collector,
-                                           cleaner: cleaner, fallback: transcriber, onFallback: onFallback)
+                                           cleaner: cleaner, fallback: transcriber, onFallback: onFallback, prep: prep)
         case .speechFast, .openaiAudio:
             let engine = FoundryEngine(resource: resource, model: model.foundryModel, proto: model.foundryProtocol,
                                        fallback: transcriber, onFallback: onFallback)
-            return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner)
+            return DictationStream(transcriber: engine, collector: collector, cleaner: cleaner, prep: prep)
         }
     }
 
@@ -502,7 +502,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             let format = input.outputFormat(forBus: 0)
             trace("input format: %@ (isolation: %d)", format.description, input.isVoiceProcessingEnabled ? 1 : 0)
             if token.isCancelled { trace("aborting stale audio engine setup"); return }
-            guard format.sampleRate > 0 && format.channelCount > 0, let buffer = AudioCollector(input: format) else {
+            guard format.sampleRate > 0 && format.channelCount > 0, let buffer = AudioCollector(input: format, highPass: true) else {
                 DispatchQueue.main.async { self?.finishEngineSetup(id: id, queue: queue, result: .invalidFormat) }
                 return
             }
@@ -580,7 +580,12 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             engineQueue = queue
             tapInstalled = true
             collector = buffer
-            stream?.cancel(); stream = makeSession(collector: buffer, cleaner: Cleaner.make(mode: model.cleanupMode, customWords: model.customWords))
+            // Voice isolation already levels the voice, so normalization is skipped while it is on.
+            let prep = AudioPrep.Options(enabled: true, trimSilence: model.trimSilence,
+                                         normalize: model.normalizeLevel && !startedInput.isVoiceProcessingEnabled)
+            let cleaner = Cleaner.make(mode: model.cleanupMode, customWords: model.customWords,
+                                       fixCorrections: model.fixCorrections, clarifyWait: model.clarifyWait)
+            stream?.cancel(); stream = makeSession(collector: buffer, cleaner: cleaner, prep: prep)
             wordsCaptured = 0; foundryNote = ""
             stream?.onProgress = { [weak self] words in self?.wordsCaptured = words; self?.showRecordingProgress() }
             stream?.start()
@@ -816,11 +821,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--foundry-lookup"), CommandLine
     exit(r.models.contains { $0.available } ? 0 : 1)
 }
 
-// `Sayso --stream-test <audio file> [speed]` replays a file into the live dictation path at `speed`× real time (default 1),
-// then prints how long stopping took, the real-time factor, and the transcript. It is how long sessions are tested.
+// `Sayso --stream-test <audio file> [speed] [off|tidy|clarify] [prep|noprep]` replays a file into the live dictation path at
+// `speed`× real time (default 1), then prints how long stopping took, the real-time factor, and the transcript. It is how long
+// sessions are tested. `prep` (the default, as in the app) filters, trims, compacts and levels the audio and cuts chunks at
+// pauses; `noprep` replays the raw audio with Phonon's 25–35 s windows, for comparison.
 if let i = CommandLine.arguments.firstIndex(of: "--stream-test"), CommandLine.arguments.count > i + 1 {
     let speed = CommandLine.arguments.count > i + 2 ? Double(CommandLine.arguments[i + 2]) ?? 1 : 1
     let mode = CommandLine.arguments.count > i + 3 ? CleanupMode(rawValue: CommandLine.arguments[i + 3]) ?? .off : .off
+    let prep: AudioPrep.Options = CommandLine.arguments.count > i + 4 && CommandLine.arguments[i + 4] == "noprep" ? .off : AudioPrep.Options()
     MainActor.assumeIsolated {
         do {
             let samples = try FileSource(url: URL(fileURLWithPath: CommandLine.arguments[i + 1])).readAll()
@@ -829,8 +837,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--stream-test"), CommandLine.ar
             engine.preload(completion: { error in
                 if let error = error { print("load failed: \(error)"); exit(1) }
                 print(String(format: "model ready in %.2f s", Date().timeIntervalSince(loadStart)))
-                let collector = AudioCollector(input: AudioCollector.format)!
-                let stream = DictationStream(transcriber: engine, collector: collector, cleaner: Cleaner.make(mode: mode, customWords: ""))
+                let collector = AudioCollector(input: AudioCollector.format, highPass: prep.enabled)!
+                let stream = DictationStream(transcriber: engine, collector: collector, cleaner: Cleaner.make(mode: mode, customWords: ""), prep: prep)
                 stream.onProgress = { words in print(String(format: "progress %.0f s: %d words", Date().timeIntervalSince(loadStart), words)) }
                 stream.start()
                 let step = 1_600, start = Date()   // 100 ms of audio per tick

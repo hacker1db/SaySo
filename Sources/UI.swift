@@ -18,6 +18,10 @@ final class AppModel: ObservableObject {
     @Published var trigger: ShortcutTrigger { didSet { save(trigger.rawValue, "trigger") } }
     @Published var cleanupMode: CleanupMode { didSet { save(cleanupMode.rawValue, "cleanupMode") } }
     @Published var customWords: String { didSet { save(customWords, "customWords") } }
+    @Published var fixCorrections: Bool { didSet { save(fixCorrections, "fixCorrections") } }
+    @Published var clarifyWait: Double { didSet { save(clarifyWait, "clarifyWait") } }
+    @Published var trimSilence: Bool { didSet { save(trimSilence, "trimSilence") } }
+    @Published var normalizeLevel: Bool { didSet { save(normalizeLevel, "normalizeLevel") } }
     @Published var speechEngine: SpeechEngineChoice { didSet { save(speechEngine.rawValue, "speechEngine") } }
     @Published var foundryResource: String { didSet { save(foundryResource, "foundryResource") } }
     @Published var foundryModel: String { didSet { save(foundryModel, "foundryModel") } }
@@ -45,6 +49,10 @@ final class AppModel: ObservableObject {
         trigger = persist ? (ShortcutTrigger(rawValue: d.string(forKey: "trigger") ?? "") ?? AppInfo.defaultTrigger) : AppInfo.defaultTrigger
         cleanupMode = persist ? (CleanupMode(rawValue: d.string(forKey: "cleanupMode") ?? "") ?? .tidy) : .tidy
         customWords = persist ? (d.string(forKey: "customWords") ?? "say so => SaySo") : "say so => SaySo"
+        fixCorrections = persist ? (d.object(forKey: "fixCorrections") as? Bool ?? true) : true
+        clarifyWait = persist ? (d.object(forKey: "clarifyWait") as? Double).flatMap { AppModel.clarifyWaits.contains($0) ? $0 : nil } ?? 2 : 2
+        trimSilence = persist ? (d.object(forKey: "trimSilence") as? Bool ?? true) : true
+        normalizeLevel = persist ? (d.object(forKey: "normalizeLevel") as? Bool ?? true) : true
         speechEngine = persist ? (SpeechEngineChoice(rawValue: d.string(forKey: "speechEngine") ?? "") ?? .local) : .local
         foundryResource = persist ? (d.string(forKey: "foundryResource") ?? "") : ""
         let savedModel = persist ? (d.string(forKey: "foundryModel") ?? FoundryConfig.defaultModel) : FoundryConfig.defaultModel
@@ -57,6 +65,9 @@ final class AppModel: ObservableObject {
         streak = persist ? d.integer(forKey: "statStreak") : 0
         lastDay = persist ? (d.string(forKey: "statLastDay") ?? "") : ""
     }
+
+    /// How long Clarify may keep working after you stop, in seconds.
+    static let clarifyWaits: [Double] = [0, 1, 2, 4]
 
     var wordsPerMinute: Int { totalSeconds < 1 ? 0 : Int((Double(totalWords) / (totalSeconds / 60)).rounded()) }
     var userFirstName: String { NSFullUserName().split(separator: " ").first.map(String.init) ?? "" }
@@ -714,6 +725,28 @@ struct EnginePage: View {
                 }
                 .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
             }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Audio").font(.system(size: 15, weight: .semibold))
+                Text("Prepared on this Mac before transcription, for either engine. Chunks are always cut in pauses, so no word is split.")
+                    .font(.system(size: 13)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                Toggle(isOn: $model.trimSilence) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Trim silence").font(.system(size: 13, weight: .medium))
+                        Text("Drops the quiet before your first word and after your last (and the click of the stop key), and shortens long pauses. Faster, and fewer made-up words in the silence.")
+                            .font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                Toggle(isOn: $model.normalizeLevel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Even out a quiet microphone").font(.system(size: 13, weight: .medium))
+                        Text("Raises quiet speech to a steady level (never louder than needed, never clipped). Skipped while \u{201C}Isolate my voice\u{201D} is on, which levels your voice already.")
+                            .font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+            }
+            .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
         }
     }
 }
@@ -736,6 +769,22 @@ struct CleanupPage: View {
                     let state = Clarifier.availability
                     Label(state.reason, systemImage: state.ok ? "checkmark.circle" : "exclamationmark.circle")
                         .font(.system(size: 12)).foregroundStyle(state.ok ? Theme.ok : Theme.warn)
+                    Picker("Wait for rewrites after you stop", selection: $model.clarifyWait) {
+                        ForEach(AppModel.clarifyWaits, id: \.self) { Text($0 == 0 ? "Don\u{2019}t wait" : "\(Int($0)) s").tag($0) }
+                    }
+                    .frame(maxWidth: 420)
+                    Text("Text you dictated earlier is rewritten while you keep talking. Longer waits rewrite more of the end; pieces that would not finish in time keep their Tidy text.")
+                        .font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                if model.cleanupMode != .off {
+                    Toggle(isOn: $model.fixCorrections) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Apply spoken corrections").font(.system(size: 13, weight: .medium))
+                            Text("\u{201C}Scratch that\u{201D}, \u{201C}delete that\u{201D} or \u{201C}strike that\u{201D} remove what you just said; \u{201C}Tuesday, no, Wednesday\u{201D} and \u{201C}at 3, I mean 4\u{201D} keep the correction.")
+                                .font(.system(size: 12)).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.switch).padding(.top, 4)
                 }
             }
             .padding(18).background(RoundedRectangle(cornerRadius: 16).fill(theme.card))
@@ -913,10 +962,13 @@ enum PreviewRenderer {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         let model = AppModel.preview()
         let listening = AppModel.preview(); listening.phase = .listening; listening.level = 0.7
+        let clarify = AppModel.preview(); clarify.cleanupMode = .clarify
         let jobs: [(String, AnyView)] = [
             ("home-light", AnyView(MainView(model: model, scrolls: false).frame(width: 960, height: 640).environment(\.colorScheme, .light))),
             ("home-dark", AnyView(MainView(model: model, scrolls: false).frame(width: 960, height: 640).environment(\.colorScheme, .dark))),
             ("shortcut-light", AnyView(MainView(model: model, page: .shortcut, scrolls: false).frame(width: 960, height: 640).environment(\.colorScheme, .light))),
+            ("engine-light", AnyView(MainView(model: model, page: .engine, scrolls: false).frame(width: 960, height: 640).environment(\.colorScheme, .light))),
+            ("cleanup-dark", AnyView(MainView(model: clarify, page: .cleanup, scrolls: false).frame(width: 960, height: 640).environment(\.colorScheme, .dark))),
             ("pill-listening", AnyView(RecordingPill(model: listening).padding(24).background(Color(hex: 0x2A2A30)))),
         ]
         var failed = false
