@@ -399,6 +399,241 @@ check(ClarifyGuard.pieces("Short text here.") == ["Short text here."], "short te
 let runOn = Array(repeating: "word", count: 90).joined(separator: " ")
 check(ClarifyGuard.pieces(runOn).allSatisfy { ClarifyGuard.words($0).count <= 40 }, "run-on sentence split")
 
+// MARK: Warm audio pool and engine retirement (issue #52)
+func runWarmAudioPoolTests() {
+    final class FakeEngine: RetirableEngine {
+        private let onEvent: (String) -> Void
+        init(_ onEvent: @escaping (String) -> Void) { self.onEvent = onEvent }
+        func stop() { onEvent("stop") }
+        func reset() { onEvent("reset") }
+        deinit { onEvent("deinit") }
+    }
+
+    final class FakeScheduler {
+        var delays: [TimeInterval] = []
+        private var pending: [() -> Void] = []
+        func schedule(onSchedule: (() -> Void)? = nil) -> EngineRetirer.Schedule {
+            { [weak self] delay, release in
+                onSchedule?()
+                self?.delays.append(delay)
+                self?.pending.append(release)
+            }
+        }
+        func releaseAll() {
+            let releases = pending
+            pending.removeAll()
+            releases.forEach { $0() }
+        }
+    }
+
+    // Guard the 2 s default grace period so nobody shortens it silently.
+    check(EngineRetirer.defaultGrace == 2, "default engine retirement grace is 2 s")
+
+    // retire() stops and resets before scheduling once with default grace, holds the engine alive during grace, and frees it after release.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let retirer = EngineRetirer(schedule: sched.schedule { log.append("schedule") })
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            retirer.retire(engine)
+        })()
+        check(log == ["stop", "reset", "schedule"], "retire stops and resets before scheduling: \(log)")
+        check(sched.delays == [2], "retire schedules once with default 2 s grace: \(sched.delays)")
+        check(weakEngine != nil, "retired engine stays alive until release runs")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "retired engine is freed after release runs: \(log)")
+    }
+
+    // Custom grace period is forwarded to the scheduler.
+    do {
+        let sched = FakeScheduler()
+        let retirer = EngineRetirer(grace: 5, schedule: sched.schedule())
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { _ in }
+            weakEngine = engine
+            retirer.retire(engine)
+        })()
+        check(sched.delays == [5] && weakEngine != nil, "retire forwards configured grace and holds engine")
+        sched.releaseAll()
+        check(weakEngine == nil, "engine with custom grace is freed after release")
+    }
+
+    // clear() retires the pooled engine: stopped, reset, kept alive during grace, freed after release.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        weak var weakEngine: FakeEngine?
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: false)
+            return ObjectIdentifier(engine)
+        }()
+        check(log.isEmpty && sched.delays.isEmpty && pool.owns(id), "store holds engine without retiring")
+        pool.clear()
+        check(log == ["stop", "reset", "schedule"], "clear stops and resets before scheduling: \(log)")
+        check(sched.delays == [2], "clear schedules one 2 s retirement: \(sched.delays)")
+        check(weakEngine != nil && !pool.owns(id) && !pool.hasMatching(voiceIsolation: false), "clear empties pool while engine stays alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "clear frees engine after grace release: \(log)")
+    }
+
+    // take() with mismatched voice isolation returns nil and retires the dropped engine (both directions).
+    for (storedFlag, requestedFlag) in [(false, true), (true, false)] {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        weak var weakEngine: FakeEngine?
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: storedFlag)
+            return ObjectIdentifier(engine)
+        }()
+        let taken = pool.take(voiceIsolation: requestedFlag)
+        check(taken == nil, "take with mismatched voiceIsolation (\(storedFlag) vs \(requestedFlag)) returns nil")
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "mismatched take retires dropped engine: \(log)")
+        check(weakEngine != nil && !pool.owns(id), "mismatched take empties pool and keeps engine alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "mismatched take frees engine after grace release")
+    }
+
+    // store() over a different engine retires the replaced engine and leaves the new engine untouched.
+    do {
+        var logA: [String] = [], logB: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { logA.append("schedule") }))
+        weak var weakA: FakeEngine?
+        weak var weakB: FakeEngine?
+        let idA: ObjectIdentifier = {
+            let engineA = FakeEngine { logA.append($0) }
+            weakA = engineA
+            pool.store(engineA, voiceIsolation: false)
+            return ObjectIdentifier(engineA)
+        }()
+        let idB: ObjectIdentifier = {
+            let engineB = FakeEngine { logB.append($0) }
+            weakB = engineB
+            pool.store(engineB, voiceIsolation: false)
+            return ObjectIdentifier(engineB)
+        }()
+        check(logA == ["stop", "reset", "schedule"] && sched.delays == [2], "storing a new engine retires the old one: \(logA)")
+        check(weakA != nil, "replaced engine stays alive during grace")
+        check(logB.isEmpty && weakB != nil && !pool.owns(idA) && pool.owns(idB), "new engine is stored untouched")
+        sched.releaseAll()
+        check(weakA == nil && logA == ["stop", "reset", "schedule", "deinit"], "replaced engine is freed after release")
+        check(weakB != nil && logB.isEmpty && pool.owns(idB), "new engine survives old engine release")
+    }
+
+    // Pool deinit retires any stored engine (e.g. when abandonAudioQueue replaces the pool).
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        weak var weakEngine: FakeEngine?
+        var pool: WarmAudioPool<FakeEngine>? = WarmAudioPool(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool?.store(engine, voiceIsolation: false)
+        })()
+        pool = nil
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "pool deinit retires its engine: \(log)")
+        check(weakEngine != nil, "engine from deallocated pool stays alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "engine from deallocated pool is freed after release")
+    }
+
+    // take() with a matching flag hands the engine out without stopping or retiring it and empties the pool.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            pool.store(engine, voiceIsolation: true)
+            return ObjectIdentifier(engine)
+        }()
+        let taken = pool.take(voiceIsolation: true)
+        check(taken != nil && ObjectIdentifier(taken!) == id, "matching take returns the stored engine")
+        check(log.isEmpty && sched.delays.isEmpty, "matching take neither stops nor retires the engine")
+        check(!pool.owns(id) && !pool.hasMatching(voiceIsolation: true) && pool.take(voiceIsolation: true) == nil, "matching take empties the pool")
+    }
+
+    // Storing the same engine again does not retire or stop it, and updates the stored flag.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        let engine = FakeEngine { log.append($0) }
+        pool.store(engine, voiceIsolation: false)
+        pool.store(engine, voiceIsolation: false)
+        pool.store(engine, voiceIsolation: true)
+        check(log.isEmpty && sched.delays.isEmpty, "re-storing the same engine does not stop or retire it")
+        check(pool.owns(ObjectIdentifier(engine)) && pool.hasMatching(voiceIsolation: true) && !pool.hasMatching(voiceIsolation: false), "re-storing updates voiceIsolation flag")
+    }
+
+    // clear() on an empty pool schedules nothing; clearing twice retires once.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        pool.clear()
+        check(sched.delays.isEmpty, "clear on empty pool schedules nothing")
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: false)
+        })()
+        pool.clear()
+        pool.clear()
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "clearing twice retires only once: \(log)")
+        check(weakEngine != nil, "engine stays alive after double clear until release")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "engine freed after single release")
+    }
+
+    // owns() matches only the stored engine's identifier, turns false after take/clear, and safely rejects freed identifiers.
+    do {
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule()))
+        let liveEngine = FakeEngine { _ in }
+        let otherLive = FakeEngine { _ in }
+        let liveID = ObjectIdentifier(liveEngine)
+        let otherID = ObjectIdentifier(otherLive)
+        // Allocate liveEngine before freeing deadEngine so malloc cannot reuse deadEngine's address for liveEngine.
+        weak var weakDead: FakeEngine?
+        var deadFreed = false
+        let deadID: ObjectIdentifier = {
+            let dead = FakeEngine { if $0 == "deinit" { deadFreed = true } }
+            weakDead = dead
+            return ObjectIdentifier(dead)
+        }()
+        check(weakDead == nil && deadFreed, "dead engine was freed before owns() check")
+        check(!pool.owns(liveID) && !pool.owns(deadID), "empty pool owns neither live nor freed identifier")
+
+        pool.store(liveEngine, voiceIsolation: false)
+        check(pool.owns(liveID), "owns() is true for stored engine")
+        check(!pool.owns(otherID), "owns() is false for another live engine")
+        check(!pool.owns(deadID), "owns() safely returns false for an already-freed engine identifier")
+        check(!pool.hasMatching(voiceIsolation: true) && pool.owns(liveID) && sched.delays.isEmpty, "hasMatching() mismatch does not retire or clear")
+
+        _ = pool.take(voiceIsolation: false)
+        check(!pool.owns(liveID), "owns() is false after take()")
+
+        pool.store(liveEngine, voiceIsolation: false)
+        pool.clear()
+        check(!pool.owns(liveID), "owns() is false after clear()")
+        sched.releaseAll()
+    }
+}
+runWarmAudioPoolTests()
+
 if failures > 0 { print("\(failures) checks failed"); exit(1) }
 // Crash recovery: text left by an earlier run survives anything a new dictation does.
 Draft.folder = FileManager.default.temporaryDirectory.appendingPathComponent("sayso-draft-tests-\(UUID().uuidString)")
