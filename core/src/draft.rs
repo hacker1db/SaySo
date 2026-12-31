@@ -71,6 +71,8 @@ fn write_atomic_0600(folder: &Path, target: &Path, text: &str) -> bool {
     true
 }
 
+/// The app saves the live draft from Swift (see Sources/Draft.swift); the tests here use this to set one up.
+#[cfg(test)]
 pub fn save(folder: &Path, text: &str) {
     if text.is_empty() {
         return;

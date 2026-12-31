@@ -1246,31 +1246,6 @@ pub extern "C" fn sayso_stats_saved_seconds(words: i64, seconds: f64) -> f64 {
 }
 
 /// # Safety
-/// `folder_ptr`/`folder_len` and `text_ptr`/`text_len` must be valid UTF-8.
-#[no_mangle]
-pub unsafe extern "C" fn sayso_draft_save(
-    folder_ptr: *const u8,
-    folder_len: usize,
-    text_ptr: *const u8,
-    text_len: usize,
-) -> i32 {
-    guard(|| {
-        // SAFETY: Caller guarantees valid UTF-8 folder path.
-        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        // SAFETY: Caller guarantees valid UTF-8 text.
-        let text = match unsafe { read_str(text_ptr, text_len) } {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        crate::draft::save(std::path::Path::new(folder), text);
-        SAYSO_OK
-    })
-}
-
-/// # Safety
 /// `folder_ptr`/`folder_len` must be valid UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn sayso_draft_clear(folder_ptr: *const u8, folder_len: usize) -> i32 {

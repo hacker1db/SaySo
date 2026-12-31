@@ -12,7 +12,7 @@ SaySo's pure-logic core lives in `core/` (`sayso_core`, Rust 2021 edition, stand
   - `core/src/clarify_guard.rs`: sentence splitting, 25–40 word piece chunking, token LCS similarity and kept-token masks, digit normalization, mid-sentence name extraction, preamble detection, and rewrite verdict checks.
   - `core/src/shortcut.rs`: `TapGesture` double-tap/single-tap/hold-to-talk state machine (`#[repr(C)]`, stack-allocated) and macOS hardware modifier mask helpers.
   - `core/src/statistics.rs`: time-saved calculation versus 40 wpm typing.
-  - `core/src/draft.rs`: atomic owner-only (`0o600` from file creation) crash-recovery draft persistence.
+  - `core/src/draft.rs`: atomic owner-only (`0o600` from file creation) crash-recovery draft persistence. The live draft save on the dictation path stays in Swift (`Sources/Draft.swift`): Rust's `sync_all` is F_FULLFSYNC on macOS, about 6 ms a save.
   - `core/src/foundry_config.rs`: Azure resource/deployment validation, URL allowlist, PCM16/WAV/multipart/base64 encoding, and a stdlib-only RFC 8259 JSON parser and encoder.
 - `core/src/ffi.rs`: C ABI exports, panic boundary (`catch_unwind`), pointer/UTF-8 validation, and owned buffer destructors.
 - `core/bridge/`: SwiftPM C target (`CSaysoCore`) exposing `include/sayso_core.h` and `include/module.modulemap`.
