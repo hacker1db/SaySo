@@ -41,7 +41,7 @@ cosign verify-blob --bundle Sayso-vX.Y.Z.zip.sigstore.json \
 
 ### Nightly builds (for testing)
 
-The **`nightly`** prerelease is a signed and notarized test build. It is rebuilt every night from `main` when `main` has changed, and anyone with write access can rebuild it from any branch to test a feature before it merges:
+The **`nightly`** prerelease is a signed and notarized test build. It is rebuilt from `main` when `main` has changed (checked four times a day, so a check that gets no macOS runner is retried by the next one), and anyone with write access can rebuild it from any branch to test a feature before it merges:
 
 ```sh
 gh workflow run nightly.yml -R hacker1db/SaySo -f ref=feat/foundry-speech-engine   # build a branch
@@ -67,6 +67,7 @@ Both apps show their version at the top of the menu and under the name in the wi
 
 - Update it with `brew reinstall --cask sayso@nightly`.
 - Remove it with `brew uninstall --cask sayso@nightly`. Add `--zap` to delete its data too.
+- A branch build stays published only until the next check, which replaces it with `main`.
 - The [nightly release notes](https://github.com/hacker1db/SaySo/releases/tag/nightly) also say which branch and commit it came from.
 - If you change the Nightly shortcut, avoid the stable app's keys. Otherwise one key press starts both apps.
 
