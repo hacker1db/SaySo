@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use sayso_engine::{model, wav, Error, Phonon, Timings, SAMPLE_RATE};
+use sayso_engine::{has_vnni, model, wav, Error, Phonon, Timings, SAMPLE_RATE};
 
 const USAGE: &str = "usage: sayso-bench files
        sayso-bench run <onnxruntime.dll> <model folder> <threads> <runs> <clip.wav>...";
@@ -37,8 +37,11 @@ fn run(runtime: &Path, folder: &Path, threads: usize, runs: usize, clips: &[&str
     let mut phonon = Phonon::load(runtime, folder, threads)?;
     println!("## {threads} thread(s), {runs} runs\n");
     // Processors without VNNI take a different path through 8-bit models, so a result only speaks for its own kind.
-    #[cfg(target_arch = "x86_64")]
-    println!("VNNI: {}\n", is_x86_feature_detected!("avx512vnni") || is_x86_feature_detected!("avxvnni"));
+    println!(
+        "VNNI: {}
+",
+        has_vnni()
+    );
     println!("Model load: {:.0} ms\n", ms(started.elapsed()));
     println!("| Clip | Audio s | First ms | Median ms | p95 ms | Features | Encoder | Decoder | Real-time factor |");
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");

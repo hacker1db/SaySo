@@ -9,7 +9,7 @@ pub mod tdt;
 pub mod vocab;
 pub mod wav;
 
-pub use phonon::{Error, Phonon, Timings};
+pub use phonon::{has_vnni, Error, Phonon, Timings};
 
 /// Samples per second of all audio in this crate (mono, f32).
 pub const SAMPLE_RATE: usize = 16_000;

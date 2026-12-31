@@ -28,6 +28,7 @@ SaySo for Windows (test build)
 1. Unzip the whole folder, for example to Documents\SaySo, and start SaySo.exe.
 2. Windows may warn that the app is not recognized, because this build is not signed.
 3. SaySo asks once to download its speech model: 690 MB from huggingface.co. After that it works offline.
+   Each start takes 2 to 10 seconds, depending on the PC. SaySo then says it is ready.
 4. Put the cursor where you want the text.
    - Hold Right Ctrl, talk, and let go. Or:
    - Double-tap Right Ctrl, talk, and tap it once to finish.

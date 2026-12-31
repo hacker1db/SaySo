@@ -50,8 +50,12 @@ fn load(runtime: &Path, folder: &Path, notify: &Notify) -> Result<(Phonon, store
     let loaded = started.elapsed().as_millis();
     // The first run sets up buffers. Doing it now keeps that out of the first dictation.
     phonon.transcribe(&[0.0; sayso_engine::SAMPLE_RATE]).map_err(|e| format!("The speech model does not work: {e}"))?;
-    let timings =
-        format!("check {checked} ms, load {} ms, first run {} ms", loaded - checked, started.elapsed().as_millis() - loaded);
+    let timings = format!(
+        "VNNI {}, check {checked} ms, load {} ms, first run {} ms",
+        sayso_engine::has_vnni(),
+        loaded - checked,
+        started.elapsed().as_millis() - loaded
+    );
     Ok((phonon, locks, timings))
 }
 

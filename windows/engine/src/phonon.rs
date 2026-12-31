@@ -33,6 +33,16 @@ impl Timings {
     }
 }
 
+/// Whether the processor has the VNNI instructions. ONNX Runtime's fast 8-bit path overflows without them, and every transcript
+/// comes back empty, so `Phonon::load` then asks for its precise path. That path must not be used on every processor: it adds
+/// about 7 s to loading and half again to the encoder's time.
+pub fn has_vnni() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx512vnni") || is_x86_feature_detected!("avxvnni");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// A loaded model. Loading takes seconds, so the app keeps one for its whole life.
 pub struct Phonon {
     features: Session,
@@ -63,9 +73,7 @@ impl Phonon {
                 // Waiting threads sleep, so SaySo uses no processor time between dictations. Spinning was no faster.
                 .with_config_entry("session.intra_op.allow_spinning", "0")
                 .map_err(|e| e.to_string())?
-                // Without this, 8-bit sums overflow on processors that lack the VNNI instructions, such as AMD before Zen 4, and
-                // every transcript comes back empty. ONNX Runtime ignores it on processors that have them.
-                .with_config_entry("session.x64quantprecision", "1")
+                .with_config_entry("session.x64quantprecision", if has_vnni() { "0" } else { "1" })
                 .map_err(|e| e.to_string())?;
             Ok(builder.commit_from_file(folder.join(file))?)
         };
