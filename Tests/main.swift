@@ -6,6 +6,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = 
     if !condition() { print("FAIL line \(line): \(message)"); failures += 1 }
 }
 
+check(RustCore.abiVersion == 1, "Rust core FFI linked and ABI version matches")
+
 var g = TapGesture()
 // Double-tap starts immediately on the second key-down; releasing that second tap keeps listening.
 check(g.triggerDown(at: 0.00, keyCode: 54) == .none, "first press only starts a tap")

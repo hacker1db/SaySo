@@ -1,0 +1,12 @@
+#![deny(unsafe_code)]
+
+//! Pure-Rust core for SaySo.
+//!
+//! Every logic module enforces `#[forbid(unsafe_code)]`. All FFI boundary code
+//! lives in `ffi`, which catches panics and validates pointers/UTF-8.
+
+#[allow(unsafe_code)]
+pub mod ffi;
+
+/// ABI version reported across the C FFI for smoke checks.
+pub const ABI_VERSION: u32 = 1;

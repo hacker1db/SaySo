@@ -1,0 +1,58 @@
+import CSaysoCore
+import Foundation
+
+/// Low-level Swift <-> Rust FFI helpers. Keeps ownership and UTF-8 / slice borrowing in one place.
+enum RustCore {
+    static var abiVersion: UInt32 { sayso_abi_version() }
+
+    /// Borrows a Swift String's UTF-8 storage (zero-copy for native Swift strings) for the duration of `body`.
+    @inline(__always)
+    static func withUTF8<R>(_ string: String, _ body: (UnsafePointer<UInt8>?, Int) -> R) -> R {
+        var copy = string
+        return copy.withUTF8 { buf in
+            body(buf.baseAddress, buf.count)
+        }
+    }
+
+    /// Copies a Rust-owned `SaysoBuf` into a Swift `String` and frees the Rust buffer.
+    @inline(__always)
+    static func takeString(_ buf: SaysoBuf) -> String {
+        defer { sayso_buf_free(buf) }
+        guard let ptr = buf.ptr, buf.len > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: buf.len), as: UTF8.self)
+    }
+
+    /// Copies a Rust-owned `SaysoBuf` into Swift `Data` and frees the Rust buffer.
+    @inline(__always)
+    static func takeData(_ buf: SaysoBuf) -> Data {
+        defer { sayso_buf_free(buf) }
+        guard let ptr = buf.ptr, buf.len > 0 else { return Data() }
+        return Data(bytes: ptr, count: buf.len)
+    }
+
+    /// Copies a Rust-owned `SaysoF32Buf` into `[Float]` and frees the Rust buffer.
+    @inline(__always)
+    static func takeFloats(_ buf: SaysoF32Buf) -> [Float] {
+        defer { sayso_f32_buf_free(buf) }
+        guard let ptr = buf.ptr, buf.len > 0 else { return [] }
+        return Array(UnsafeBufferPointer(start: ptr, count: buf.len))
+    }
+
+    /// Copies a Rust-owned `SaysoStrList` into `[String]` and frees the Rust list and its buffers.
+    @inline(__always)
+    static func takeStringList(_ list: SaysoStrList) -> [String] {
+        defer { sayso_str_list_free(list) }
+        guard let items = list.items, list.len > 0 else { return [] }
+        var out: [String] = []
+        out.reserveCapacity(list.len)
+        for i in 0..<list.len {
+            let b = items[i]
+            if let ptr = b.ptr, b.len > 0 {
+                out.append(String(decoding: UnsafeBufferPointer(start: ptr, count: b.len), as: UTF8.self))
+            } else {
+                out.append("")
+            }
+        }
+        return out
+    }
+}
