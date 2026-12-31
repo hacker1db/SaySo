@@ -26,7 +26,7 @@ enum TextCleanup {
     static func tidy(_ text: String) -> String {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_text_tidy(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_tidy failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_tidy") else { sayso_buf_free(out); return text }
         return RustCore.takeString(out)
     }
 
@@ -38,14 +38,14 @@ enum TextCleanup {
                 sayso_text_apply_custom_words(tp, tn, rp, rn, &out)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_apply_custom_words failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_apply_custom_words") else { sayso_buf_free(out); return text }
         return RustCore.takeString(out)
     }
 
     static func customRules(_ rules: String) -> [(from: String, to: String)] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(rules) { rp, rn in sayso_text_custom_rules(rp, rn, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_custom_rules failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_custom_rules") else { sayso_str_list_free(out); return [] }
         let flat = RustCore.takeStringList(out)
         var pairs: [(from: String, to: String)] = []
         pairs.reserveCapacity(flat.count / 2)
@@ -61,7 +61,7 @@ enum TextCleanup {
     static func customWordsIdempotent(_ rules: String) -> Bool {
         var out = false
         let rc = RustCore.withUTF8(rules) { rp, rn in sayso_text_custom_words_idempotent(rp, rn, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_custom_words_idempotent failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_custom_words_idempotent") else { return false }
         return out
     }
 
@@ -69,7 +69,7 @@ enum TextCleanup {
     static func corrections(_ text: String) -> String {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_text_corrections(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_corrections failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_corrections") else { sayso_buf_free(out); return text }
         return RustCore.takeString(out)
     }
 
@@ -77,7 +77,7 @@ enum TextCleanup {
     static func capitalizeSentences(_ text: String) -> String {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_text_capitalize_sentences(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_capitalize_sentences failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_capitalize_sentences") else { sayso_buf_free(out); return text }
         return RustCore.takeString(out)
     }
 
@@ -85,7 +85,10 @@ enum TextCleanup {
     static func join(_ parts: [String]) -> String {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8Views(parts) { ptr, len in sayso_text_join(ptr, len, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_text_join failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_text_join") else {
+            sayso_buf_free(out)
+            return parts.filter { !$0.isEmpty }.joined(separator: " ")
+        }
         return RustCore.takeString(out)
     }
 }

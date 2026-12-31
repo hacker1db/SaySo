@@ -5,6 +5,24 @@ import Foundation
 enum RustCore {
     static var abiVersion: UInt32 { sayso_abi_version() }
 
+    private static let logLock = NSLock()
+    private static var loggedFailures: Set<String> = []
+
+    /// Checks a Rust FFI status code. On error (including a caught panic `SAYSO_ERR_PANIC`), logs once
+    /// per entry point and returns `false` so callers fall back safely without crashing the app.
+    @inline(__always)
+    @discardableResult
+    static func ok(_ rc: Int32, _ fn: String) -> Bool {
+        if rc == SAYSO_OK.rawValue { return true }
+        logLock.lock()
+        let first = loggedFailures.insert(fn).inserted
+        logLock.unlock()
+        if first {
+            fputs("sayso_core: \(fn) failed with status \(rc); falling back safely\n", stderr)
+        }
+        return false
+    }
+
     /// Borrows a Swift String's UTF-8 storage (zero-copy for native Swift strings) for the duration of `body`.
     @inline(__always)
     static func withUTF8<R>(_ string: String, _ body: (UnsafePointer<UInt8>?, Int) -> R) -> R {

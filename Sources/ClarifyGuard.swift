@@ -12,28 +12,34 @@ enum ClarifyGuard {
     static func pieces(_ text: String, minWords: Int = 25, maxWords: Int = 40) -> [String] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_pieces(p, n, max(0, minWords), max(0, maxWords), &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_pieces failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_pieces") else {
+            sayso_str_list_free(out)
+            return text.isEmpty ? [] : [text]
+        }
         return RustCore.takeStringList(out)
     }
 
     static func splitSentences(_ text: String) -> [String] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_split_sentences(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_split_sentences failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_split_sentences") else {
+            sayso_str_list_free(out)
+            return text.isEmpty ? [] : [text]
+        }
         return RustCore.takeStringList(out)
     }
 
     static func words(_ text: String) -> [String] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_words(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_words failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_words") else { sayso_str_list_free(out); return [] }
         return RustCore.takeStringList(out)
     }
 
     static func tokens(_ text: String) -> [String] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_tokens(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_tokens failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_tokens") else { sayso_str_list_free(out); return [] }
         return RustCore.takeStringList(out)
     }
 
@@ -44,42 +50,47 @@ enum ClarifyGuard {
                 sayso_clarify_similarity(ap, an, bp, bn, &out)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_similarity failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_similarity") else { return 0 }
         return out
     }
 
     static func kept(_ input: [String], in output: [String]) -> [Bool] {
         guard !input.isEmpty else { return [] }
+        var failed = false
         let bytes = Array<UInt8>(unsafeUninitializedCapacity: input.count) { dst, initialized in
             let rc = RustCore.withUTF8Views(input) { ip, inLen in
                 RustCore.withUTF8Views(output) { op, outLen in
                     sayso_clarify_kept(ip, inLen, op, outLen, dst.baseAddress)
                 }
             }
-            precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_kept failed with \(rc)")
-            initialized = input.count
+            if RustCore.ok(rc, "sayso_clarify_kept") {
+                initialized = input.count
+            } else {
+                failed = true
+                initialized = 0
+            }
         }
-        return bytes.map { $0 != 0 }
+        return failed ? [Bool](repeating: false, count: input.count) : bytes.map { $0 != 0 }
     }
 
     static func digits(_ text: String) -> [String] {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_digits(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_digits failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_digits") else { sayso_str_list_free(out); return [] }
         return RustCore.takeStringList(out)
     }
 
     static func names(_ text: String) -> Set<String> {
         var out = SaysoStrList(items: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(text) { p, n in sayso_clarify_names(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_names failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_names") else { sayso_str_list_free(out); return [] }
         return Set(RustCore.takeStringList(out))
     }
 
     static func clean(_ reply: String) -> String {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(reply) { p, n in sayso_clarify_clean(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_clean failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_clean") else { sayso_buf_free(out); return reply }
         return RustCore.takeString(out)
     }
 
@@ -92,7 +103,11 @@ enum ClarifyGuard {
                 sayso_clarify_verdict(rp, rn, ip, inLen, &accepted, &outText, &outReason)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_clarify_verdict failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_clarify_verdict") else {
+            sayso_buf_free(outText)
+            sayso_buf_free(outReason)
+            return (nil, "core error")
+        }
         let reason = RustCore.takeString(outReason)
         if accepted {
             return (RustCore.takeString(outText), reason)

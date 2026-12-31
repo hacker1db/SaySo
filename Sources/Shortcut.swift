@@ -43,16 +43,16 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
     static func deviceMask(forKeyCode code: UInt16) -> UInt? {
         var has = false, mask = 0
         let rc = sayso_shortcut_device_mask(code, &has, &mask)
-        precondition(rc == SAYSO_OK.rawValue, "sayso_shortcut_device_mask failed with \(rc)")
-        return has ? UInt(mask) : nil
+        guard RustCore.ok(rc, "sayso_shortcut_device_mask"), has else { return nil }
+        return UInt(mask)
     }
 
     /// Combined left+right device bits for the modifier family of `code`.
     static func devicePairMask(forKeyCode code: UInt16) -> UInt? {
         var has = false, mask = 0
         let rc = sayso_shortcut_device_pair_mask(code, &has, &mask)
-        precondition(rc == SAYSO_OK.rawValue, "sayso_shortcut_device_pair_mask failed with \(rc)")
-        return has ? UInt(mask) : nil
+        guard RustCore.ok(rc, "sayso_shortcut_device_pair_mask"), has else { return nil }
+        return UInt(mask)
     }
 
     /// Whether the physical modifier key `code` is currently down given `rawFlags` and whether its
