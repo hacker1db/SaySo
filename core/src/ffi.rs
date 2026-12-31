@@ -1403,6 +1403,646 @@ pub unsafe extern "C" fn sayso_draft_clear_recoverable(
     })
 }
 
+/// # Safety
+/// `model_ptr`/`model_len` must be valid UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_is_streaming_model(
+    model_ptr: *const u8,
+    model_len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let model = match unsafe { read_str(model_ptr, model_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::foundry_config::is_streaming_model(model) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `model_ptr`/`model_len` must be valid UTF-8; `out_proto` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_protocol_for_deployment(
+    model_ptr: *const u8,
+    model_len: usize,
+    out_proto: *mut u8,
+) -> i32 {
+    guard(|| {
+        if out_proto.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let model = match unsafe { read_str(model_ptr, model_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out_proto` was checked non-null.
+        unsafe { *out_proto = crate::foundry_config::protocol_for_deployment(model) as u8 };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `input_ptr`/`input_len` must be valid UTF-8; `out_has` and `out_name` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_deployment_name(
+    input_ptr: *const u8,
+    input_len: usize,
+    out_has: *mut bool,
+    out_name: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_name.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let input = match unsafe { read_str(input_ptr, input_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::foundry_config::deployment_name(input) {
+            Some(name) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_name = SaysoBuf::from_string(name);
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_name = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `host_ptr`/`host_len` and `suffix_ptr`/`suffix_len` must be valid UTF-8; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_has_non_empty_subdomain(
+    host_ptr: *const u8,
+    host_len: usize,
+    suffix_ptr: *const u8,
+    suffix_len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let host = match unsafe { read_str(host_ptr, host_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees valid UTF-8.
+        let suffix = match unsafe { read_str(suffix_ptr, suffix_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::foundry_config::has_non_empty_subdomain(host, suffix) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `scheme`, `host`, and `path` must be valid UTF-8 slices; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_is_allowed_azure_url(
+    scheme_ptr: *const u8,
+    scheme_len: usize,
+    host_ptr: *const u8,
+    host_len: usize,
+    path_ptr: *const u8,
+    path_len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8 for scheme, host, and path.
+        let scheme = match unsafe { read_str(scheme_ptr, scheme_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let host = match unsafe { read_str(host_ptr, host_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let path = match unsafe { read_str(path_ptr, path_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::foundry_config::is_allowed_azure_url(scheme, host, path) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `model_ptr`/`model_len` must be valid UTF-8; `cap_kv_ptr`/`cap_kv_len` (even count of `[k0, v0, ...]`) must be valid views; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_is_stt_deployment(
+    model_ptr: *const u8,
+    model_len: usize,
+    cap_kv_ptr: *const SaysoStrView,
+    cap_kv_len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() || (cap_kv_len > 0 && cap_kv_ptr.is_null()) {
+            return SAYSO_ERR_NULL;
+        }
+        if !cap_kv_len.is_multiple_of(2) {
+            return SAYSO_ERR_INVALID_ARG;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let model = match unsafe { read_str(model_ptr, model_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let views = if cap_kv_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees `cap_kv_ptr` is valid for `cap_kv_len` views.
+            unsafe { std::slice::from_raw_parts(cap_kv_ptr, cap_kv_len) }
+        };
+        let mut caps = Vec::with_capacity(cap_kv_len / 2);
+        let (pairs, _) = views.as_chunks::<2>();
+        for pair in pairs {
+            // SAFETY: Each view points to valid UTF-8.
+            let k = match unsafe { read_str(pair[0].ptr, pair[0].len) } {
+                Ok(s) => s.to_string(),
+                Err(e) => return e,
+            };
+            let v = match unsafe { read_str(pair[1].ptr, pair[1].len) } {
+                Ok(s) => s.to_string(),
+                Err(e) => return e,
+            };
+            caps.push((k, v));
+        }
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::foundry_config::is_stt_deployment(model, &caps) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `input_ptr`/`input_len` must be valid UTF-8; `out_has` and `out_name` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_resource_name(
+    input_ptr: *const u8,
+    input_len: usize,
+    out_has: *mut bool,
+    out_name: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_name.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let input = match unsafe { read_str(input_ptr, input_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::foundry_config::resource_name(input) {
+            Some(name) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_name = SaysoBuf::from_string(name);
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_name = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_pcm16(
+    samples: *const f32,
+    len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable float slice.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoBuf::from_vec(crate::foundry_config::pcm16(src)) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_wav(
+    samples: *const f32,
+    len: usize,
+    sample_rate: u32,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable float slice.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoBuf::from_vec(crate::foundry_config::wav(src, sample_rate)) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `wav_ptr`/`wav_len`, `def_ptr`/`def_len`, `boundary_ptr`/`boundary_len` must be readable; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_multipart(
+    wav_ptr: *const u8,
+    wav_len: usize,
+    def_ptr: *const u8,
+    def_len: usize,
+    boundary_ptr: *const u8,
+    boundary_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid readable byte/UTF-8 slices.
+        let wav_b = match unsafe { read_bytes(wav_ptr, wav_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let def_b = match unsafe { read_bytes(def_ptr, def_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let boundary = match unsafe { read_str(boundary_ptr, boundary_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoBuf::from_vec(crate::foundry_config::multipart(wav_b, def_b, boundary)) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `wav_ptr`/`wav_len`, optional `lang_ptr`/`lang_len`, `boundary_ptr`/`boundary_len` must be readable; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_openai_multipart(
+    wav_ptr: *const u8,
+    wav_len: usize,
+    has_lang: bool,
+    lang_ptr: *const u8,
+    lang_len: usize,
+    boundary_ptr: *const u8,
+    boundary_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid readable byte/UTF-8 slices.
+        let wav_b = match unsafe { read_bytes(wav_ptr, wav_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let lang = if has_lang {
+            match unsafe { read_str(lang_ptr, lang_len) } {
+                Ok(s) => Some(s),
+                Err(e) => return e,
+            }
+        } else {
+            None
+        };
+        let boundary = match unsafe { read_str(boundary_ptr, boundary_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = SaysoBuf::from_vec(crate::foundry_config::openai_multipart(
+                wav_b, lang, boundary,
+            ));
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `model_ptr`/`model_len` must be valid UTF-8; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_definition(
+    model_ptr: *const u8,
+    model_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let model = match unsafe { read_str(model_ptr, model_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoBuf::from_vec(crate::foundry_config::definition_json(model)) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `model_ptr`/`model_len` and optional `lang_ptr`/`lang_len` must be valid UTF-8; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_realtime_session_update(
+    model_ptr: *const u8,
+    model_len: usize,
+    has_lang: bool,
+    lang_ptr: *const u8,
+    lang_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8.
+        let model = match unsafe { read_str(model_ptr, model_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let lang = if has_lang {
+            match unsafe { read_str(lang_ptr, lang_len) } {
+                Ok(s) => Some(s),
+                Err(e) => return e,
+            }
+        } else {
+            None
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = SaysoBuf::from_vec(crate::foundry_config::realtime_session_update_json(
+                model, lang,
+            ));
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_realtime_audio_append(
+    samples: *const f32,
+    len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable float slice.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = SaysoBuf::from_vec(crate::foundry_config::realtime_audio_append_json(src));
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `data_ptr`/`data_len` must be readable bytes; output pointers must be writable.
+/// `out_deployments` receives flattened 5-tuples `[name, modelName, modelVersion, format, protoCodeStr, ...]`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_parse_deployments(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_deployments: *mut SaysoStrList,
+    out_has_next: *mut bool,
+    out_next_link: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_deployments.is_null() || out_has_next.is_null() || out_next_link.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable byte slice.
+        let data = match unsafe { read_bytes(data_ptr, data_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let (deps, next) = crate::foundry_config::parse_deployments(data);
+        let mut flat = Vec::with_capacity(deps.len() * 5);
+        for d in deps {
+            flat.push(d.name);
+            flat.push(d.model_name);
+            flat.push(d.model_version);
+            flat.push(d.format);
+            flat.push((d.proto as u8).to_string());
+        }
+        // SAFETY: Output pointers were checked non-null.
+        unsafe {
+            *out_deployments = SaysoStrList::from_vec(flat);
+            match next {
+                Some(nl) => {
+                    *out_has_next = true;
+                    *out_next_link = SaysoBuf::from_string(nl);
+                }
+                None => {
+                    *out_has_next = false;
+                    *out_next_link = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `data_ptr`/`data_len` must be readable bytes; `out_kind` and `out_payload` must be writable.
+/// `out_kind`: 0=none, 1=sessionCreated, 2=sessionUpdated, 3=bufferCommitted, 4=delta, 5=intermediate, 6=completed, 7=failed, 8=ignored.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_parse_realtime_event(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_kind: *mut u8,
+    out_payload: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_kind.is_null() || out_payload.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable byte slice.
+        let data = match unsafe { read_bytes(data_ptr, data_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let (kind, payload) = match crate::foundry_config::parse_realtime_event(data) {
+            None => (0u8, SaysoBuf::empty()),
+            Some(crate::foundry_config::RealtimeEvent::SessionCreated) => (1, SaysoBuf::empty()),
+            Some(crate::foundry_config::RealtimeEvent::SessionUpdated) => (2, SaysoBuf::empty()),
+            Some(crate::foundry_config::RealtimeEvent::BufferCommitted) => (3, SaysoBuf::empty()),
+            Some(crate::foundry_config::RealtimeEvent::Delta(s)) => (4, SaysoBuf::from_string(s)),
+            Some(crate::foundry_config::RealtimeEvent::Intermediate(s)) => {
+                (5, SaysoBuf::from_string(s))
+            }
+            Some(crate::foundry_config::RealtimeEvent::Completed(s)) => {
+                (6, SaysoBuf::from_string(s))
+            }
+            Some(crate::foundry_config::RealtimeEvent::Failed(s)) => (7, SaysoBuf::from_string(s)),
+            Some(crate::foundry_config::RealtimeEvent::Ignored(s)) => {
+                (8, SaysoBuf::from_string(s))
+            }
+        };
+        // SAFETY: Output pointers were checked non-null.
+        unsafe {
+            *out_kind = kind;
+            *out_payload = payload;
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `data_ptr`/`data_len` must be readable bytes; `out_has` and `out_text` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_transcript_from_response(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_has: *mut bool,
+    out_text: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_text.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable byte slice.
+        let data = match unsafe { read_bytes(data_ptr, data_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        match crate::foundry_config::transcript_from_response(data) {
+            Some(t) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_text = SaysoBuf::from_string(t);
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_text = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `data_ptr`/`data_len` must be readable bytes; `out_has` and `out_text` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_openai_transcript_from_response(
+    data_ptr: *const u8,
+    data_len: usize,
+    out_has: *mut bool,
+    out_text: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_text.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable byte slice.
+        let data = match unsafe { read_bytes(data_ptr, data_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        match crate::foundry_config::openai_transcript_from_response(data) {
+            Some(t) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_text = SaysoBuf::from_string(t);
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_text = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `body_ptr`/`body_len` must be readable bytes; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_foundry_error_reason(
+    status: i32,
+    body_ptr: *const u8,
+    body_len: usize,
+    proto: u8,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        let Some(p) = crate::foundry_config::FoundryProto::from_u8(proto) else {
+            return SAYSO_ERR_INVALID_ARG;
+        };
+        // SAFETY: Caller guarantees readable byte slice.
+        let body = match unsafe { read_bytes(body_ptr, body_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let reason = crate::foundry_config::error_reason(status, body, p);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, reason) }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

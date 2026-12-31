@@ -163,6 +163,53 @@ int32_t sayso_draft_recoverable(const uint8_t *folder_ptr, size_t folder_len,
                                 bool *out_has, SaysoBuf *out_text);
 int32_t sayso_draft_clear_recoverable(const uint8_t *folder_ptr, size_t folder_len);
 
+/* FoundryConfig */
+typedef enum SaysoFoundryProto {
+    SAYSO_FOUNDRY_MAI_REALTIME = 0,
+    SAYSO_FOUNDRY_SPEECH_FAST = 1,
+    SAYSO_FOUNDRY_OPENAI_AUDIO = 2,
+} SaysoFoundryProto;
+
+int32_t sayso_foundry_is_streaming_model(const uint8_t *model_ptr, size_t model_len, bool *out);
+int32_t sayso_foundry_protocol_for_deployment(const uint8_t *model_ptr, size_t model_len, uint8_t *out_proto);
+int32_t sayso_foundry_deployment_name(const uint8_t *input_ptr, size_t input_len,
+                                      bool *out_has, SaysoBuf *out_name);
+int32_t sayso_foundry_has_non_empty_subdomain(const uint8_t *host_ptr, size_t host_len,
+                                              const uint8_t *suffix_ptr, size_t suffix_len, bool *out);
+int32_t sayso_foundry_is_allowed_azure_url(const uint8_t *scheme_ptr, size_t scheme_len,
+                                           const uint8_t *host_ptr, size_t host_len,
+                                           const uint8_t *path_ptr, size_t path_len, bool *out);
+int32_t sayso_foundry_is_stt_deployment(const uint8_t *model_ptr, size_t model_len,
+                                        const SaysoStrView *cap_kv_ptr, size_t cap_kv_len, bool *out);
+int32_t sayso_foundry_resource_name(const uint8_t *input_ptr, size_t input_len,
+                                    bool *out_has, SaysoBuf *out_name);
+int32_t sayso_foundry_pcm16(const float *samples, size_t len, SaysoBuf *out);
+int32_t sayso_foundry_wav(const float *samples, size_t len, uint32_t sample_rate, SaysoBuf *out);
+int32_t sayso_foundry_multipart(const uint8_t *wav_ptr, size_t wav_len,
+                                const uint8_t *def_ptr, size_t def_len,
+                                const uint8_t *boundary_ptr, size_t boundary_len,
+                                SaysoBuf *out);
+int32_t sayso_foundry_openai_multipart(const uint8_t *wav_ptr, size_t wav_len,
+                                       bool has_lang, const uint8_t *lang_ptr, size_t lang_len,
+                                       const uint8_t *boundary_ptr, size_t boundary_len,
+                                       SaysoBuf *out);
+int32_t sayso_foundry_definition(const uint8_t *model_ptr, size_t model_len, SaysoBuf *out);
+int32_t sayso_foundry_realtime_session_update(const uint8_t *model_ptr, size_t model_len,
+                                              bool has_lang, const uint8_t *lang_ptr, size_t lang_len,
+                                              SaysoBuf *out);
+int32_t sayso_foundry_realtime_audio_append(const float *samples, size_t len, SaysoBuf *out);
+int32_t sayso_foundry_parse_deployments(const uint8_t *data_ptr, size_t data_len,
+                                        SaysoStrList *out_deployments,
+                                        bool *out_has_next, SaysoBuf *out_next_link);
+int32_t sayso_foundry_parse_realtime_event(const uint8_t *data_ptr, size_t data_len,
+                                           uint8_t *out_kind, SaysoBuf *out_payload);
+int32_t sayso_foundry_transcript_from_response(const uint8_t *data_ptr, size_t data_len,
+                                               bool *out_has, SaysoBuf *out_text);
+int32_t sayso_foundry_openai_transcript_from_response(const uint8_t *data_ptr, size_t data_len,
+                                                      bool *out_has, SaysoBuf *out_text);
+int32_t sayso_foundry_error_reason(int32_t status, const uint8_t *body_ptr, size_t body_len,
+                                   uint8_t proto, SaysoBuf *out);
+
 #ifdef __cplusplus
 }
 #endif

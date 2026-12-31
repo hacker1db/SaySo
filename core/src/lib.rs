@@ -18,6 +18,9 @@ pub mod clarify_guard;
 pub mod draft;
 
 #[forbid(unsafe_code)]
+pub mod foundry_config;
+
+#[forbid(unsafe_code)]
 pub mod shortcut;
 
 #[forbid(unsafe_code)]
