@@ -872,7 +872,6 @@ do {
     check(false, "failed to load ClarifyGuard parity fixtures: \(error)")
 }
 
-if failures > 0 { print("\(failures) checks failed"); exit(1) }
 // Crash recovery: text left by an earlier run survives anything a new dictation does.
 Draft.folder = FileManager.default.temporaryDirectory.appendingPathComponent("sayso-draft-tests-\(UUID().uuidString)")
 Draft.keepInterrupted(); check(Draft.recoverable() == nil, "nothing to recover on a clean launch")
@@ -882,7 +881,12 @@ Draft.clear(); check(Draft.recoverable() == "lost in a crash", "cancelling a new
 Draft.save("new dictation"); check(Draft.recoverable() == "lost in a crash", "a new dictation does not overwrite it")
 Draft.keepInterrupted(); check(Draft.recoverable() == "lost in a crash\n\nnew dictation", "a second crash keeps both")
 check((try? FileManager.default.attributesOfItem(atPath: Draft.recoveredURL.path)[.posixPermissions] as? Int) == 0o600, "owner-only")
+let orphanTmp = Draft.folder.appendingPathComponent(".sayso-draft-12345-0.tmp")
+try? Data("orphan".utf8).write(to: orphanTmp)
+Draft.keepInterrupted()
+check(!FileManager.default.fileExists(atPath: orphanTmp.path), "launch cleans leftover draft temp files")
 Draft.clearRecoverable(); check(Draft.recoverable() == nil, "recovering removes it")
 try? FileManager.default.removeItem(at: Draft.folder)
 
+if failures > 0 { print("\(failures) checks failed"); exit(1) }
 print("Tests: all checks passed")
