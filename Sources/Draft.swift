@@ -2,21 +2,20 @@ import CSaysoCore
 import Foundation
 
 /// The transcript of a dictation in progress, saved after every chunk so a crash, force quit or restart cannot lose a long
-/// session. Both files are owner-only (`0o600`), managed atomically by the Rust core (`core/src/draft.rs`).
+/// session. Both files are owner-only (`0o600`). Recovery is in the Rust core (`core/src/draft.rs`); the save on the hot path is here.
 enum Draft {
     /// Where the files live. Tests and `--stream-test` use a temporary folder, so they never touch the user's real draft.
     static var folder = AppInfo.supportURL
     static var url: URL { folder.appendingPathComponent("unfinished-dictation.txt") }
     static var recoveredURL: URL { folder.appendingPathComponent("recovered-dictation.txt") }
 
+    /// Written in Swift, not through the Rust core: this runs on the main queue before every delivery, and Rust's
+    /// `sync_all` is F_FULLFSYNC on macOS (about 6 ms a save). `.atomic` uses a plain fsync (about 0.3 ms).
     static func save(_ text: String) {
         guard !text.isEmpty else { return }
-        let rc = RustCore.withUTF8(folder.path) { fp, fl in
-            RustCore.withUTF8(text) { tp, tl in
-                sayso_draft_save(fp, fl, tp, tl)
-            }
-        }
-        RustCore.ok(rc, "sayso_draft_save")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard (try? Data(text.utf8).write(to: url, options: [.atomic])) != nil else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     static func clear() {
