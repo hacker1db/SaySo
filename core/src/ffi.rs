@@ -16,7 +16,6 @@ pub const SAYSO_OK: i32 = 0;
 pub const SAYSO_ERR_NULL: i32 = 1;
 pub const SAYSO_ERR_INVALID_UTF8: i32 = 2;
 pub const SAYSO_ERR_INVALID_ARG: i32 = 3;
-pub const SAYSO_ERR_IO: i32 = 4;
 pub const SAYSO_ERR_PANIC: i32 = -1;
 
 /// Owned UTF-8 / byte buffer allocated by Rust. Free with `sayso_buf_free`.
@@ -50,36 +49,6 @@ impl SaysoBuf {
 
     pub fn from_string(s: String) -> Self {
         Self::from_vec(s.into_bytes())
-    }
-}
-
-/// Owned `f32` buffer allocated by Rust. Free with `sayso_f32_buf_free`.
-#[repr(C)]
-pub struct SaysoF32Buf {
-    pub ptr: *mut f32,
-    pub len: usize,
-    pub cap: usize,
-}
-
-impl SaysoF32Buf {
-    pub fn empty() -> Self {
-        Self {
-            ptr: std::ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        }
-    }
-
-    pub fn from_vec(mut v: Vec<f32>) -> Self {
-        if v.is_empty() {
-            return Self::empty();
-        }
-        v.shrink_to_fit();
-        let ptr = v.as_mut_ptr();
-        let len = v.len();
-        let cap = v.capacity();
-        std::mem::forget(v);
-        Self { ptr, len, cap }
     }
 }
 
@@ -158,19 +127,6 @@ pub extern "C" fn sayso_buf_free(buf: SaysoBuf) {
     let _ = guard(|| {
         if !buf.ptr.is_null() && buf.cap > 0 {
             // SAFETY: `buf` was allocated by `SaysoBuf::from_vec` with matching `(ptr, len, cap)`.
-            unsafe {
-                drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
-            }
-        }
-        SAYSO_OK
-    });
-}
-
-#[no_mangle]
-pub extern "C" fn sayso_f32_buf_free(buf: SaysoF32Buf) {
-    let _ = guard(|| {
-        if !buf.ptr.is_null() && buf.cap > 0 {
-            // SAFETY: `buf` was allocated by `SaysoF32Buf::from_vec` with matching `(ptr, len, cap)`.
             unsafe {
                 drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.cap));
             }
@@ -2100,11 +2056,6 @@ mod tests {
         assert_eq!(b.len, 5);
         sayso_buf_free(b);
         sayso_buf_free(SaysoBuf::empty());
-
-        let f = SaysoF32Buf::from_vec(vec![1.0, 2.0]);
-        assert_eq!(f.len, 2);
-        sayso_f32_buf_free(f);
-        sayso_f32_buf_free(SaysoF32Buf::empty());
 
         let l = SaysoStrList::from_vec(vec!["a".into(), "bc".into()]);
         assert_eq!(l.len, 2);

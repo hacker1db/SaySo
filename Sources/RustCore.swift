@@ -77,14 +77,6 @@ enum RustCore {
         return Data(bytes: ptr, count: buf.len)
     }
 
-    /// Copies a Rust-owned `SaysoF32Buf` into `[Float]` and frees the Rust buffer.
-    @inline(__always)
-    static func takeFloats(_ buf: SaysoF32Buf) -> [Float] {
-        defer { sayso_f32_buf_free(buf) }
-        guard let ptr = buf.ptr, buf.len > 0 else { return [] }
-        return Array(UnsafeBufferPointer(start: ptr, count: buf.len))
-    }
-
     /// Copies a Rust-owned `SaysoStrList` into `[String]` and frees the Rust list and its buffers.
     @inline(__always)
     static func takeStringList(_ list: SaysoStrList) -> [String] {
