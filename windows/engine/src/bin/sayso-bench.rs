@@ -29,12 +29,16 @@ fn main() -> Result<(), Error> {
 }
 
 fn run(runtime: &Path, folder: &Path, threads: usize, runs: usize, clips: &[&str]) -> Result<(), Error> {
-    if runs == 0 {
-        return Err(USAGE.into());
+    // An odd count has one middle run, which is the median.
+    if runs.is_multiple_of(2) || threads == 0 {
+        return Err("runs must be odd, and threads at least 1".into());
     }
     let started = Instant::now();
     let mut phonon = Phonon::load(runtime, folder, threads)?;
     println!("## {threads} thread(s), {runs} runs\n");
+    // Processors without VNNI take a different path through 8-bit models, so a result only speaks for its own kind.
+    #[cfg(target_arch = "x86_64")]
+    println!("VNNI: {}\n", is_x86_feature_detected!("avx512vnni") || is_x86_feature_detected!("avxvnni"));
     println!("Model load: {:.0} ms\n", ms(started.elapsed()));
     println!("| Clip | Audio s | First ms | Median ms | p95 ms | Features | Encoder | Decoder | Real-time factor |");
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
