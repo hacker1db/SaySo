@@ -161,6 +161,19 @@ pub fn frame_energies(samples: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Loudest 30 ms window RMS (including a trailing partial frame), matching `LocalTranscriber.peakLevel`.
+pub fn peak_level(samples: &[f32]) -> f32 {
+    let (chunks, rem) = samples.as_chunks::<FRAME_SAMPLES>();
+    let mut peak = 0.0f32;
+    for c in chunks {
+        peak = peak.max(frame_rms(c));
+    }
+    if !rem.is_empty() {
+        peak = peak.max(frame_rms(rem));
+    }
+    peak
+}
+
 /// Adaptive speech energy threshold, or `None` when no frame reaches `MIN_SPEECH_PEAK`.
 pub fn speech_threshold(energies: &[f32]) -> Option<f32> {
     if energies.is_empty() {

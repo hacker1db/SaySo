@@ -2043,6 +2043,52 @@ pub unsafe extern "C" fn sayso_foundry_error_reason(
     })
 }
 
+/// # Safety
+/// `samples`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_rms(
+    samples: *const f32,
+    len: usize,
+    out: *mut f32,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable float slice.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::audio_prep::frame_rms(src) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_peak_level(
+    samples: *const f32,
+    len: usize,
+    out: *mut f32,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees readable float slice.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::audio_prep::peak_level(src) };
+        SAYSO_OK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

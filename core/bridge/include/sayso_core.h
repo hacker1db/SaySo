@@ -98,6 +98,8 @@ int32_t sayso_audio_prepare(const float *samples, size_t samples_len,
                             SaysoAudioOptions options,
                             float *out, size_t out_cap,
                             bool *out_has_speech, size_t *out_len);
+int32_t sayso_audio_rms(const float *samples, size_t len, float *out);
+int32_t sayso_audio_peak_level(const float *samples, size_t len, float *out);
 
 /* ClarifyGuard */
 int32_t sayso_clarify_pieces(const uint8_t *text_ptr, size_t text_len,

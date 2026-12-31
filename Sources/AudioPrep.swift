@@ -69,6 +69,26 @@ enum AudioPrep {
 
     static func frameEnergies(_ samples: [Float]) -> [Float] { frameEnergies(samples[...]) }
 
+    /// RMS of a contiguous float buffer (8-way vectorized in Rust).
+    static func rms(_ buffer: UnsafeBufferPointer<Float>) -> Float {
+        guard buffer.count > 0 else { return 0 }
+        var out: Float = 0
+        let rc = sayso_audio_rms(buffer.baseAddress, buffer.count, &out)
+        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_rms failed with \(rc)")
+        return out
+    }
+
+    /// Loudest 30 ms window RMS (including any trailing partial frame).
+    static func peakLevel(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var out: Float = 0
+        let rc = samples.withUnsafeBufferPointer { src in
+            sayso_audio_peak_level(src.baseAddress, src.count, &out)
+        }
+        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_peak_level failed with \(rc)")
+        return out
+    }
+
     /// Whether the audio holds anything worth transcribing: a frame at −40 dBFS or louder and at least 150 ms of speech.
     static func hasSpeech(_ energies: [Float]) -> Bool {
         var out = false

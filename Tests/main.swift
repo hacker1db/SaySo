@@ -436,6 +436,8 @@ if let cut = AudioPrep.planCut(AudioPrep.frameEnergies(tone(31)), minSeconds: 12
 } else { check(false, "forced cut at 30 s") }
 check(AudioPrep.planCut(AudioPrep.frameEnergies(noise(13)), minSeconds: 12, maxSeconds: 30) != nil, "silence is cut right away")
 check(AudioPrep.endsInPause(AudioPrep.frameEnergies(tone(2) + noise(0.5))) && !AudioPrep.endsInPause(AudioPrep.frameEnergies(noise(0.5) + tone(2))), "pause at the end")
+check(AudioPrep.peakLevel([]) == 0 && AudioPrep.peakLevel([0.5, 0.5, 0.5]) > 0.49, "peakLevel handles empty and partial frames")
+check(abs(AudioPrep.peakLevel(clip) - (energies.max() ?? 0)) < 1e-5, "peakLevel matches max frame energy")
 
 // Parity fixtures captured against the original Swift AudioPrep across 20 synthetic clips.
 do {
