@@ -25,27 +25,41 @@ permissions:
   contents: read
 concurrency: nightly
 jobs:
-  # Runs no repository code: it only compares main with the commit named in the nightly's release notes.
+  # Runs no repository code: resolve the requested revision before starting the macOS runner.
   gate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      skip: ${{ steps.skip.outputs.skip }}
+      skip: ${{ steps.resolve.outputs.skip }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      environment: ${{ steps.resolve.outputs.environment }}
     steps:
-      - name: Skip a scheduled run if main is already the nightly
-        id: skip
-        if: github.event_name == 'schedule'
+      - name: Pin the build and skip scheduled runs already published
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref || 'main' }}
         run: |
-          sha="$(gh api "repos/$GH_REPO/commits/main" --jq .sha)"
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]   # an empty answer would match any notes
+          # Actions expression comparisons ignore case. Only the exact main branch can skip review.
+          if [[ "$REF" == main ]]; then
+            sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+            echo "environment=signing" >> "$GITHUB_OUTPUT"
+          else
+            encoded="$(jq -rn --arg ref "$REF" '$ref | @uri')"
+            sha="$(gh api "repos/$GH_REPO/commits/$encoded" --jq .sha)"
+            echo "environment=signing-branch" >> "$GITHUB_OUTPUT"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then exit 0; fi
           if gh release view nightly --json body -q .body 2>/dev/null | grep -Fq " at $sha (run "; then
             echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nightly already built from $sha"
           fi
 
   build:
+    # Requested code runs in the workflow branch context. Deny access to its Actions cache.
+    cache-mode: none
     needs: gate
     if: needs.gate.outputs.skip != 'true'
     runs-on: macos-15
@@ -55,14 +69,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ needs.gate.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
 
-      # Read from the checkout, not from gate: main may have moved, and a later re-run must not publish an older commit.
-      - name: Record the commit
+      - name: Verify the checkout before running repository code
         id: commit
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          EXPECTED: ${{ needs.gate.outputs.revision }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$EXPECTED"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Version
         id: version
@@ -91,9 +109,9 @@ jobs:
           retention-days: 7
 
   sign:
-    needs: build   # skipped along with build
+    needs: [gate, build]
     runs-on: macos-15
-    environment: ${{ (inputs.ref || 'main') == 'main' && 'signing' || 'signing-branch' }}
+    environment: ${{ needs.gate.outputs.environment || 'signing-branch' }}
     permissions:
       contents: write   # create/update the nightly prerelease
       id-token: write   # cosign keyless signing via GitHub OIDC
@@ -118,7 +136,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :SaysoCommit' "$plist")" = "$BUILT_SHA"
       # Re-running the sign job of an old run would publish its kept artifact over a newer nightly. Branch builds are deliberate.
       - name: Refuse a commit older than the published nightly
-        if: env.REF == 'main'
+        if: needs.gate.outputs.environment == 'signing'
         run: |
           # shellcheck disable=SC2016  # the backticks are literal text in the notes
           published="$(gh release view nightly --json body -q .body 2>/dev/null | sed -n 's/.*built from `main` at \([0-9a-f]\{40\}\) (run .*/\1/p' | head -1)"
