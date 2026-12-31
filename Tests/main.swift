@@ -1,4 +1,5 @@
 // Assert-based self-check for the tap gesture (top-level code, so it must be main.swift). Run scripts/test.sh.
+import AVFoundation
 import Foundation
 
 var failures = 0
@@ -438,6 +439,49 @@ check(AudioPrep.planCut(AudioPrep.frameEnergies(noise(13)), minSeconds: 12, maxS
 check(AudioPrep.endsInPause(AudioPrep.frameEnergies(tone(2) + noise(0.5))) && !AudioPrep.endsInPause(AudioPrep.frameEnergies(noise(0.5) + tone(2))), "pause at the end")
 check(AudioPrep.peakLevel([]) == 0 && AudioPrep.peakLevel([0.5, 0.5, 0.5]) > 0.49, "peakLevel handles empty and partial frames")
 check(abs(AudioPrep.peakLevel(clip) - (energies.max() ?? 0)) < 1e-5, "peakLevel matches max frame energy")
+
+// AudioCollector resampling fidelity across non-power-of-two tap sizes (regression check for input buffer aliasing).
+do {
+    for rate in [16_000.0, 48_000.0] {
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
+        // Reference: feed the 443.7 Hz sine wave in 1024-frame buffers (and verify exact truth at 16 kHz).
+        func collect(tapFrames: Int) -> [Float] {
+            let col = AudioCollector(input: fmt, highPass: false)!
+            var n = 0
+            let total = Int(rate * 2.0)
+            while n < total {
+                let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(tapFrames))!
+                buf.frameLength = AVAudioFrameCount(tapFrames)
+                let dst = buf.floatChannelData![0]
+                for i in 0..<tapFrames {
+                    dst[i] = 0.3 * Float(sin(2.0 * Double.pi * 443.7 * Double(n + i) / rate))
+                }
+                col.append(buf)
+                n += tapFrames
+            }
+            return col.slice(0..<col.count)
+        }
+        let ref = collect(tapFrames: 1024)
+        for tap in [4410, 4800, 6000] {
+            let got = collect(tapFrames: tap)
+            let n = min(ref.count, got.count)
+            check(n >= 31_000, "AudioCollector(\(Int(rate)) Hz, tap \(tap)) captured expected samples: \(n)")
+            if rate == 16_000.0 {
+                var maxErr: Float = 0
+                for i in 0..<n {
+                    let truth = 0.3 * Float(sin(2.0 * Double.pi * 443.7 * Double(i) / 16_000.0))
+                    maxErr = max(maxErr, abs(got[i] - truth))
+                }
+                check(maxErr < 1e-4, "AudioCollector 16 kHz tap \(tap) matches exact sine (maxErr=\(maxErr))")
+            } else {
+                // Skip initial 128-sample resampler warmup; every subsequent sample must match reference within 1e-3.
+                var bad = 0
+                for i in 128..<n where abs(got[i] - ref[i]) > 1e-3 { bad += 1 }
+                check(bad == 0, "AudioCollector 48 kHz tap \(tap) matches reference without corruption (bad=\(bad)/\(n - 128))")
+            }
+        }
+    }
+}
 
 // Parity fixtures captured against the original Swift AudioPrep across 20 synthetic clips.
 do {

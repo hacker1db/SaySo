@@ -17,7 +17,7 @@ out="$(mktemp -d)/sayso-tests"
 swiftc -swift-version 5 -I core/bridge/include \
   Sources/RustCore.swift \
   Sources/Shortcut.swift Sources/AppInfo.swift Sources/Draft.swift Sources/Statistics.swift \
-  Sources/TextCleanup.swift Sources/AudioPrep.swift Sources/ClarifyGuard.swift Sources/FoundryConfig.swift Sources/WarmAudioPool.swift \
+  Sources/TextCleanup.swift Sources/AudioPrep.swift Sources/AudioCollector.swift Sources/ClarifyGuard.swift Sources/FoundryConfig.swift Sources/WarmAudioPool.swift \
   Tests/main.swift \
   core/target/release/libsayso_core.a \
   -o "$out"
