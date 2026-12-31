@@ -1,0 +1,1140 @@
+{
+  "capitalize" : [
+    {
+      "in" : "",
+      "out" : ""
+    },
+    {
+      "in" : "   ",
+      "out" : "   "
+    },
+    {
+      "in" : "\n\t  \r\n",
+      "out" : "\n\t  \r\n"
+    },
+    {
+      "in" : "um",
+      "out" : "Um"
+    },
+    {
+      "in" : "Um.",
+      "out" : "Um."
+    },
+    {
+      "in" : "Hmm.",
+      "out" : "Hmm."
+    },
+    {
+      "in" : "um, uh, er, erm, ah, hmm, hm, mm.",
+      "out" : "Um, uh, er, erm, ah, hmm, hm, mm."
+    },
+    {
+      "in" : "um... uh... hmm...",
+      "out" : "Um... Uh... Hmm..."
+    },
+    {
+      "in" : "um… uh… hmm…",
+      "out" : "Um… uh… hmm…"
+    },
+    {
+      "in" : "um so I think uh we should go",
+      "out" : "Um so I think uh we should go"
+    },
+    {
+      "in" : "So, um, we should ship it.",
+      "out" : "So, um, we should ship it."
+    },
+    {
+      "in" : "I want I want to go to the the store.",
+      "out" : "I want I want to go to the the store."
+    },
+    {
+      "in" : "Dial 5 5 5.",
+      "out" : "Dial 5 5 5."
+    },
+    {
+      "in" : "I like the plan. you know it works.",
+      "out" : "I like the plan. You know it works."
+    },
+    {
+      "in" : "The ER is busy tonight.",
+      "out" : "The ER is busy tonight."
+    },
+    {
+      "in" : "Um, ER doctors are busy.",
+      "out" : "Um, ER doctors are busy."
+    },
+    {
+      "in" : "It is 5 mm wide.",
+      "out" : "It is 5 mm wide."
+    },
+    {
+      "in" : "It is 5  mm wide.",
+      "out" : "It is 5  mm wide."
+    },
+    {
+      "in" : "It is 5mm wide.",
+      "out" : "It is 5mm wide."
+    },
+    {
+      "in" : "The 3 hm reading is fine.",
+      "out" : "The 3 hm reading is fine."
+    },
+    {
+      "in" : "The 3 hm, reading is fine.",
+      "out" : "The 3 hm, reading is fine."
+    },
+    {
+      "in" : "mm, that sounds good.",
+      "out" : "Mm, that sounds good."
+    },
+    {
+      "in" : "Hm, let me think.",
+      "out" : "Hm, let me think."
+    },
+    {
+      "in" : "Uh-huh, that works.",
+      "out" : "Uh-huh, that works."
+    },
+    {
+      "in" : "Mhm, sure.",
+      "out" : "Mhm, sure."
+    },
+    {
+      "in" : "mm-hmm, okay.",
+      "out" : "Mm-hmm, okay."
+    },
+    {
+      "in" : "Is it, um?",
+      "out" : "Is it, um?"
+    },
+    {
+      "in" : "We did it, uh!",
+      "out" : "We did it, uh!"
+    },
+    {
+      "in" : "I think — uh — we should go.",
+      "out" : "I think — uh — we should go."
+    },
+    {
+      "in" : "I think — — — we should go.",
+      "out" : "I think — — — we should go."
+    },
+    {
+      "in" : "We went, uh. Then we left.",
+      "out" : "We went, uh. Then we left."
+    },
+    {
+      "in" : "It works. Works for me.",
+      "out" : "It works. Works for me."
+    },
+    {
+      "in" : "I know that that is true.",
+      "out" : "I know that that is true."
+    },
+    {
+      "in" : "We had had enough.",
+      "out" : "We had had enough."
+    },
+    {
+      "in" : "What it is is a bug.",
+      "out" : "What it is is a bug."
+    },
+    {
+      "in" : "It was very very good.",
+      "out" : "It was very very good."
+    },
+    {
+      "in" : "No no no, not that one.",
+      "out" : "No no no, not that one."
+    },
+    {
+      "in" : "Bye bye for now.",
+      "out" : "Bye bye for now."
+    },
+    {
+      "in" : "Ha ha, very funny.",
+      "out" : "Ha ha, very funny."
+    },
+    {
+      "in" : "We visited Walla Walla last year.",
+      "out" : "We visited Walla Walla last year."
+    },
+    {
+      "in" : "She sang New York, New York all night.",
+      "out" : "She sang New York, New York all night."
+    },
+    {
+      "in" : "I I think so.",
+      "out" : "I I think so."
+    },
+    {
+      "in" : "The the plan is fine.",
+      "out" : "The the plan is fine."
+    },
+    {
+      "in" : "Visit example.com for more.",
+      "out" : "Visit example.com for more."
+    },
+    {
+      "in" : "Use a tool, e.g. a hammer.",
+      "out" : "Use a tool, e.g. a hammer."
+    },
+    {
+      "in" : "Ask Dr. Smith first.",
+      "out" : "Ask Dr. Smith first."
+    },
+    {
+      "in" : "Ask (Dr. Smith) first.",
+      "out" : "Ask (Dr. Smith) first."
+    },
+    {
+      "in" : "Compare A vs. B and approx. 10 cf. p. 2.",
+      "out" : "Compare A vs. B and approx. 10 cf. p. 2."
+    },
+    {
+      "in" : "it works. so we ship it! really? yes.",
+      "out" : "It works. So we ship it! Really? Yes."
+    },
+    {
+      "in" : "He said \"done.\" then left.",
+      "out" : "He said \"done.\" Then left."
+    },
+    {
+      "in" : "He said 'wait!' (then ran).",
+      "out" : "He said 'wait!' (Then ran)."
+    },
+    {
+      "in" : "Wait... what happened?",
+      "out" : "Wait... What happened?"
+    },
+    {
+      "in" : "Wait. . what happened?",
+      "out" : "Wait. . What happened?"
+    },
+    {
+      "in" : "one two three one two three four",
+      "out" : "One two three one two three four"
+    },
+    {
+      "in" : "we went to, we went to the park",
+      "out" : "We went to, we went to the park"
+    },
+    {
+      "in" : "we went to… we went to the park",
+      "out" : "We went to… we went to the park"
+    },
+    {
+      "in" : "we went to- we went to the park",
+      "out" : "We went to- we went to the park"
+    },
+    {
+      "in" : "don't don't do that",
+      "out" : "Don't don't do that"
+    },
+    {
+      "in" : "I’m I’m ready",
+      "out" : "I’m I’m ready"
+    },
+    {
+      "in" : "rock' rock' on",
+      "out" : "Rock' rock' on"
+    },
+    {
+      "in" : "(um) hello",
+      "out" : "(Um) hello"
+    },
+    {
+      "in" : "hello (um, world)",
+      "out" : "Hello (um, world)"
+    },
+    {
+      "in" : "um, uh, ah, well,,, okay!!",
+      "out" : "Um, uh, ah, well,,, okay!!"
+    },
+    {
+      "in" : "🎉 um, hello 👨‍👩‍👧‍👦 uh world!",
+      "out" : "🎉 um, hello 👨‍👩‍👧‍👦 uh world!"
+    },
+    {
+      "in" : "école um, café uh resumé.",
+      "out" : "École um, café uh resumé."
+    },
+    {
+      "in" : "é um é. café café.",
+      "out" : "É um é. Café café."
+    },
+    {
+      "in" : "مرحبا um العالم. שלום uh עולם!",
+      "out" : "مرحبا um العالم. שלום uh עולם!"
+    },
+    {
+      "in" : "日本語 um テスト。um, okay.",
+      "out" : "日本語 um テスト。um, okay."
+    },
+    {
+      "in" : "straße. ß is sharp s.",
+      "out" : "Straße. SS is sharp s."
+    },
+    {
+      "in" : "a um b",
+      "out" : "A um b"
+    },
+    {
+      "in" : "um uh er",
+      "out" : "Um uh er"
+    },
+    {
+      "in" : "um, uh, er,",
+      "out" : "Um, uh, er,"
+    },
+    {
+      "in" : "um—uh",
+      "out" : "Um—uh"
+    },
+    {
+      "in" : "(um) (uh)",
+      "out" : "(Um) (uh)"
+    },
+    {
+      "in" : "um. uh.",
+      "out" : "Um. Uh."
+    },
+    {
+      "in" : "um? uh!",
+      "out" : "Um? Uh!"
+    },
+    {
+      "in" : "THE the",
+      "out" : "THE the"
+    },
+    {
+      "in" : "The The",
+      "out" : "The The"
+    },
+    {
+      "in" : "A a",
+      "out" : "A a"
+    },
+    {
+      "in" : "I i",
+      "out" : "I i"
+    },
+    {
+      "in" : "New york, New york",
+      "out" : "New york, New york"
+    },
+    {
+      "in" : "don't, don't",
+      "out" : "Don't, don't"
+    },
+    {
+      "in" : "a  b a b",
+      "out" : "A  b a b"
+    },
+    {
+      "in" : "a  b a  b",
+      "out" : "A  b a  b"
+    },
+    {
+      "in" : "foo' foo'",
+      "out" : "Foo' foo'"
+    },
+    {
+      "in" : "foo_bar foo_bar",
+      "out" : "Foo_bar foo_bar"
+    },
+    {
+      "in" : "un_word word",
+      "out" : "Un_word word"
+    },
+    {
+      "in" : "(hello) world",
+      "out" : "(Hello) world"
+    },
+    {
+      "in" : "\"hello\" world",
+      "out" : "\"Hello\" world"
+    },
+    {
+      "in" : "(e.g. foo)",
+      "out" : "(E.g. foo)"
+    },
+    {
+      "in" : "\"dr.\" smith",
+      "out" : "\"Dr.\" smith"
+    },
+    {
+      "in" : "hello... world",
+      "out" : "Hello... World"
+    },
+    {
+      "in" : "hello?! world",
+      "out" : "Hello?! World"
+    },
+    {
+      "in" : "hello.\" world",
+      "out" : "Hello.\" World"
+    },
+    {
+      "in" : "hello.) world",
+      "out" : "Hello.) World"
+    }
+  ],
+  "corrections" : [
+    {
+      "in" : "",
+      "out" : ""
+    },
+    {
+      "in" : "Send it to Bob, scratch that, send it to Alice.",
+      "out" : "Send it to Alice."
+    },
+    {
+      "in" : "Call Bob at noon. Scratch that. Call Alice at one.",
+      "out" : "Call Alice at one."
+    },
+    {
+      "in" : "First line. Second line, delete that. Third line.",
+      "out" : "First line. Third line."
+    },
+    {
+      "in" : "Buy milk. Strike that! Buy bread.",
+      "out" : "Buy bread."
+    },
+    {
+      "in" : "I need to scratch that itch.",
+      "out" : "I need to scratch that itch."
+    },
+    {
+      "in" : "Please delete that.",
+      "out" : "Please delete that."
+    },
+    {
+      "in" : "Scratch that.",
+      "out" : "Scratch that."
+    },
+    {
+      "in" : "   Scratch that. Next sentence.",
+      "out" : "   Scratch that. Next sentence."
+    },
+    {
+      "in" : "Let's meet Tuesday, no, Wednesday.",
+      "out" : "Let's meet Wednesday."
+    },
+    {
+      "in" : "See you at 3, I mean 4.",
+      "out" : "See you at 4."
+    },
+    {
+      "in" : "See you at 3pm, sorry, 4pm.",
+      "out" : "See you at 4pm."
+    },
+    {
+      "in" : "See you at 3:30 a.m., make that 4:15 p.m.",
+      "out" : "See you at 4:15 p.m."
+    },
+    {
+      "in" : "See you at 3.5, or rather 4.5.",
+      "out" : "See you at 4.5."
+    },
+    {
+      "in" : "See you at 3 I mean 4.",
+      "out" : "See you at 4."
+    },
+    {
+      "in" : "See you at 3 or rather, 4.",
+      "out" : "See you at 4."
+    },
+    {
+      "in" : "See you at 3 make that 4.",
+      "out" : "See you at 4."
+    },
+    {
+      "in" : "See you at 3 — wait — 4.",
+      "out" : "See you at 4."
+    },
+    {
+      "in" : "Monday, no, Tuesday, no, Wednesday works.",
+      "out" : "Wednesday works."
+    },
+    {
+      "in" : "It's due in March, actually, April.",
+      "out" : "It's due in April."
+    },
+    {
+      "in" : "It's due in march, actually, april.",
+      "out" : "It's due in march, actually, april."
+    },
+    {
+      "in" : "I have two, no, three kids.",
+      "out" : "I have three kids."
+    },
+    {
+      "in" : "Bring three, I mean 4 chairs.",
+      "out" : "Bring 4 chairs."
+    },
+    {
+      "in" : "Is it Tuesday, no?",
+      "out" : "Is it Tuesday, no?"
+    },
+    {
+      "in" : "We said no, Wednesday is fine.",
+      "out" : "We said no, Wednesday is fine."
+    },
+    {
+      "in" : "This one, no, that one.",
+      "out" : "This one, no, that one."
+    },
+    {
+      "in" : "🎉 Monday, no, Tuesday! 🚀",
+      "out" : "🎉 Tuesday! 🚀"
+    },
+    {
+      "in" : "مرحبا 3, I mean 4 عالم",
+      "out" : "مرحبا 4 عالم"
+    },
+    {
+      "in" : "é Monday, no, Friday.",
+      "out" : "É Friday."
+    },
+    {
+      "in" : "Hello, scratch that — world.",
+      "out" : "World."
+    },
+    {
+      "in" : "One. Two, scratch that! Three.",
+      "out" : "One. Three."
+    },
+    {
+      "in" : "Hello. Scratch that.",
+      "out" : ""
+    },
+    {
+      "in" : "Hello, scratch that.",
+      "out" : ""
+    },
+    {
+      "in" : "Hello; strike that; world.",
+      "out" : "World."
+    },
+    {
+      "in" : "3am, no, 4pm",
+      "out" : "4pm"
+    },
+    {
+      "in" : "3 a.m., no, 4 p.m.",
+      "out" : "4 p.m."
+    },
+    {
+      "in" : "3.14, I mean 2.71",
+      "out" : "2.71"
+    },
+    {
+      "in" : "ten, wait, twenty",
+      "out" : "Twenty"
+    },
+    {
+      "in" : "May, no, June",
+      "out" : "June"
+    },
+    {
+      "in" : "may, no, june",
+      "out" : "may, no, june"
+    }
+  ],
+  "custom" : [
+    {
+      "out" : "I use SaySo daily",
+      "rules" : "say so => SaySo\n# comment",
+      "text" : "I use say so daily"
+    },
+    {
+      "out" : "essay solutions",
+      "rules" : "say so => SaySo",
+      "text" : "essay solutions"
+    },
+    {
+      "out" : "say   so and SAY\tso",
+      "rules" : "say so => SaySo",
+      "text" : "say   so and SAY\tso"
+    },
+    {
+      "out" : "C++ and USD 1 cost SUM",
+      "rules" : "c++ => C++\n$1 => USD 1\n(a+b) => SUM",
+      "text" : "c++ and $1 cost (a+b)"
+    },
+    {
+      "out" : "Café and Café and caféé",
+      "rules" : "café => Café",
+      "text" : "café and CAFÉ and caféé"
+    },
+    {
+      "out" : "É and éx",
+      "rules" : "é => É",
+      "text" : "é and éx"
+    },
+    {
+      "out" : "foo bar",
+      "rules" : "# only comment\n\n => empty\nno arrow here",
+      "text" : "foo bar"
+    },
+    {
+      "out" : "c c c",
+      "rules" : "a => b\nb => c",
+      "text" : "a b c"
+    },
+    {
+      "out" : "🎉 SaySo 🚀",
+      "rules" : "say so => SaySo",
+      "text" : "🎉 say so 🚀"
+    },
+    {
+      "out" : "مرحبا SaySo عالم",
+      "rules" : "say so => SaySo",
+      "text" : "مرحبا say so عالم"
+    },
+    {
+      "out" : "",
+      "rules" : "say so => SaySo",
+      "text" : ""
+    }
+  ],
+  "idempotent" : [
+    {
+      "out" : true,
+      "rules" : "say so => SaySo"
+    },
+    {
+      "out" : false,
+      "rules" : "deck => deck slides"
+    },
+    {
+      "out" : false,
+      "rules" : "a => b\nb => c"
+    },
+    {
+      "out" : true,
+      "rules" : "a => b\nb => b"
+    },
+    {
+      "out" : true,
+      "rules" : ""
+    },
+    {
+      "out" : true,
+      "rules" : "# comment only"
+    }
+  ],
+  "join" : [
+    {
+      "out" : "I went to the store and then we left.",
+      "parts" : [
+        "I went to the store",
+        "And then we left."
+      ]
+    },
+    {
+      "out" : "It works. And then we left.",
+      "parts" : [
+        "It works.",
+        "And then we left."
+      ]
+    },
+    {
+      "out" : "We met in Paris in spring.",
+      "parts" : [
+        "We met in",
+        "Paris in spring."
+      ]
+    },
+    {
+      "out" : "Then I think so.",
+      "parts" : [
+        "Then",
+        "I think so."
+      ]
+    },
+    {
+      "out" : "One. Two.",
+      "parts" : [
+        "",
+        "  One.  ",
+        "",
+        "Two."
+      ]
+    },
+    {
+      "out" : "He said \"hello\" and waved.",
+      "parts" : [
+        "He said \"hello\"",
+        "And waved."
+      ]
+    },
+    {
+      "out" : "He said \"hello.\" And waved.",
+      "parts" : [
+        "He said \"hello.\"",
+        "And waved."
+      ]
+    },
+    {
+      "out" : "Wait… And then.",
+      "parts" : [
+        "Wait…",
+        "And then."
+      ]
+    },
+    {
+      "out" : "Note: The list.",
+      "parts" : [
+        "Note:",
+        "The list."
+      ]
+    },
+    {
+      "out" : "We saw a dog.",
+      "parts" : [
+        "We saw",
+        "A dog."
+      ]
+    },
+    {
+      "out" : "We saw ALl caps?",
+      "parts" : [
+        "We saw",
+        "ALl caps?"
+      ]
+    },
+    {
+      "out" : "We saw THE dog.",
+      "parts" : [
+        "We saw",
+        "THE dog."
+      ]
+    },
+    {
+      "out" : "We saw it's fine.",
+      "parts" : [
+        "We saw",
+        "It's fine."
+      ]
+    },
+    {
+      "out" : "We saw It’s fine.",
+      "parts" : [
+        "We saw",
+        "It’s fine."
+      ]
+    },
+    {
+      "out" : "🎉 hello and 🚀 world",
+      "parts" : [
+        "🎉 hello",
+        "And 🚀 world"
+      ]
+    },
+    {
+      "out" : "مرحبا and שלום",
+      "parts" : [
+        "مرحبا",
+        "And שלום"
+      ]
+    },
+    {
+      "out" : "",
+      "parts" : [
+
+      ]
+    },
+    {
+      "out" : "",
+      "parts" : [
+        "   ",
+        "\n"
+      ]
+    }
+  ],
+  "tidy" : [
+    {
+      "in" : "",
+      "out" : ""
+    },
+    {
+      "in" : "   ",
+      "out" : ""
+    },
+    {
+      "in" : "\n\t  \r\n",
+      "out" : ""
+    },
+    {
+      "in" : "um",
+      "out" : ""
+    },
+    {
+      "in" : "Um.",
+      "out" : ""
+    },
+    {
+      "in" : "Hmm.",
+      "out" : ""
+    },
+    {
+      "in" : "um, uh, er, erm, ah, hmm, hm, mm.",
+      "out" : ""
+    },
+    {
+      "in" : "um... uh... hmm...",
+      "out" : ""
+    },
+    {
+      "in" : "um… uh… hmm…",
+      "out" : ""
+    },
+    {
+      "in" : "um so I think uh we should go",
+      "out" : "So I think we should go"
+    },
+    {
+      "in" : "So, um, we should ship it.",
+      "out" : "So, we should ship it."
+    },
+    {
+      "in" : "I want I want to go to the the store.",
+      "out" : "I want to go to the store."
+    },
+    {
+      "in" : "Dial 5 5 5.",
+      "out" : "Dial 5 5 5."
+    },
+    {
+      "in" : "I like the plan. you know it works.",
+      "out" : "I like the plan. You know it works."
+    },
+    {
+      "in" : "The ER is busy tonight.",
+      "out" : "The ER is busy tonight."
+    },
+    {
+      "in" : "Um, ER doctors are busy.",
+      "out" : "ER doctors are busy."
+    },
+    {
+      "in" : "It is 5 mm wide.",
+      "out" : "It is 5 mm wide."
+    },
+    {
+      "in" : "It is 5  mm wide.",
+      "out" : "It is 5 wide."
+    },
+    {
+      "in" : "It is 5mm wide.",
+      "out" : "It is 5mm wide."
+    },
+    {
+      "in" : "The 3 hm reading is fine.",
+      "out" : "The 3 hm reading is fine."
+    },
+    {
+      "in" : "The 3 hm, reading is fine.",
+      "out" : "The 3 hm, reading is fine."
+    },
+    {
+      "in" : "mm, that sounds good.",
+      "out" : "That sounds good."
+    },
+    {
+      "in" : "Hm, let me think.",
+      "out" : "Let me think."
+    },
+    {
+      "in" : "Uh-huh, that works.",
+      "out" : "Uh-huh, that works."
+    },
+    {
+      "in" : "Mhm, sure.",
+      "out" : "Mhm, sure."
+    },
+    {
+      "in" : "mm-hmm, okay.",
+      "out" : "Mm-hmm, okay."
+    },
+    {
+      "in" : "Is it, um?",
+      "out" : "Is it?"
+    },
+    {
+      "in" : "We did it, uh!",
+      "out" : "We did it!"
+    },
+    {
+      "in" : "I think — uh — we should go.",
+      "out" : "I think — we should go."
+    },
+    {
+      "in" : "I think — — — we should go.",
+      "out" : "I think — — we should go."
+    },
+    {
+      "in" : "We went, uh. Then we left.",
+      "out" : "We went. Then we left."
+    },
+    {
+      "in" : "It works. Works for me.",
+      "out" : "It works. Works for me."
+    },
+    {
+      "in" : "I know that that is true.",
+      "out" : "I know that that is true."
+    },
+    {
+      "in" : "We had had enough.",
+      "out" : "We had had enough."
+    },
+    {
+      "in" : "What it is is a bug.",
+      "out" : "What it is is a bug."
+    },
+    {
+      "in" : "It was very very good.",
+      "out" : "It was very very good."
+    },
+    {
+      "in" : "No no no, not that one.",
+      "out" : "No no no, not that one."
+    },
+    {
+      "in" : "Bye bye for now.",
+      "out" : "Bye bye for now."
+    },
+    {
+      "in" : "Ha ha, very funny.",
+      "out" : "Ha ha, very funny."
+    },
+    {
+      "in" : "We visited Walla Walla last year.",
+      "out" : "We visited Walla Walla last year."
+    },
+    {
+      "in" : "She sang New York, New York all night.",
+      "out" : "She sang New York, New York all night."
+    },
+    {
+      "in" : "I I think so.",
+      "out" : "I think so."
+    },
+    {
+      "in" : "The the plan is fine.",
+      "out" : "The plan is fine."
+    },
+    {
+      "in" : "Visit example.com for more.",
+      "out" : "Visit example.com for more."
+    },
+    {
+      "in" : "Use a tool, e.g. a hammer.",
+      "out" : "Use a tool, e.g. a hammer."
+    },
+    {
+      "in" : "Ask Dr. Smith first.",
+      "out" : "Ask Dr. Smith first."
+    },
+    {
+      "in" : "Ask (Dr. Smith) first.",
+      "out" : "Ask (Dr. Smith) first."
+    },
+    {
+      "in" : "Compare A vs. B and approx. 10 cf. p. 2.",
+      "out" : "Compare A vs. B and approx. 10 cf. p. 2."
+    },
+    {
+      "in" : "it works. so we ship it! really? yes.",
+      "out" : "It works. So we ship it! Really? Yes."
+    },
+    {
+      "in" : "He said \"done.\" then left.",
+      "out" : "He said \"done.\" Then left."
+    },
+    {
+      "in" : "He said 'wait!' (then ran).",
+      "out" : "He said 'wait!' (Then ran)."
+    },
+    {
+      "in" : "Wait... what happened?",
+      "out" : "Wait.. What happened?"
+    },
+    {
+      "in" : "Wait. . what happened?",
+      "out" : "Wait. What happened?"
+    },
+    {
+      "in" : "one two three one two three four",
+      "out" : "One two three four"
+    },
+    {
+      "in" : "we went to, we went to the park",
+      "out" : "We went to the park"
+    },
+    {
+      "in" : "we went to… we went to the park",
+      "out" : "We went to the park"
+    },
+    {
+      "in" : "we went to- we went to the park",
+      "out" : "We went to the park"
+    },
+    {
+      "in" : "don't don't do that",
+      "out" : "Don't do that"
+    },
+    {
+      "in" : "I’m I’m ready",
+      "out" : "I’m I’m ready"
+    },
+    {
+      "in" : "rock' rock' on",
+      "out" : "Rock' rock' on"
+    },
+    {
+      "in" : "(um) hello",
+      "out" : "(Um) hello"
+    },
+    {
+      "in" : "hello (um, world)",
+      "out" : "Hello ( world)"
+    },
+    {
+      "in" : "um, uh, ah, well,,, okay!!",
+      "out" : "Well,, okay!!"
+    },
+    {
+      "in" : "🎉 um, hello 👨‍👩‍👧‍👦 uh world!",
+      "out" : "🎉 hello 👨‍👩‍👧‍👦 world!"
+    },
+    {
+      "in" : "école um, café uh resumé.",
+      "out" : "École café resumé."
+    },
+    {
+      "in" : "é um é. café café.",
+      "out" : "É é. Café café."
+    },
+    {
+      "in" : "مرحبا um العالم. שלום uh עולם!",
+      "out" : "مرحبا العالم. שלום עולם!"
+    },
+    {
+      "in" : "日本語 um テスト。um, okay.",
+      "out" : "日本語 テスト。um, okay."
+    },
+    {
+      "in" : "straße. ß is sharp s.",
+      "out" : "Straße. SS is sharp s."
+    },
+    {
+      "in" : "a um b",
+      "out" : "A b"
+    },
+    {
+      "in" : "um uh er",
+      "out" : ""
+    },
+    {
+      "in" : "um, uh, er,",
+      "out" : ""
+    },
+    {
+      "in" : "um—uh",
+      "out" : ""
+    },
+    {
+      "in" : "(um) (uh)",
+      "out" : "(Um) (uh)"
+    },
+    {
+      "in" : "um. uh.",
+      "out" : ""
+    },
+    {
+      "in" : "um? uh!",
+      "out" : "?!"
+    },
+    {
+      "in" : "THE the",
+      "out" : "THE"
+    },
+    {
+      "in" : "The The",
+      "out" : "The The"
+    },
+    {
+      "in" : "A a",
+      "out" : "A"
+    },
+    {
+      "in" : "I i",
+      "out" : "I"
+    },
+    {
+      "in" : "New york, New york",
+      "out" : "New york"
+    },
+    {
+      "in" : "don't, don't",
+      "out" : "Don't"
+    },
+    {
+      "in" : "a  b a b",
+      "out" : "A b a b"
+    },
+    {
+      "in" : "a  b a  b",
+      "out" : "A b"
+    },
+    {
+      "in" : "foo' foo'",
+      "out" : "Foo' foo'"
+    },
+    {
+      "in" : "foo_bar foo_bar",
+      "out" : "Foo_bar foo_bar"
+    },
+    {
+      "in" : "un_word word",
+      "out" : "Un_word word"
+    },
+    {
+      "in" : "(hello) world",
+      "out" : "(Hello) world"
+    },
+    {
+      "in" : "\"hello\" world",
+      "out" : "\"Hello\" world"
+    },
+    {
+      "in" : "(e.g. foo)",
+      "out" : "(E.g. foo)"
+    },
+    {
+      "in" : "\"dr.\" smith",
+      "out" : "\"Dr.\" smith"
+    },
+    {
+      "in" : "hello... world",
+      "out" : "Hello.. World"
+    },
+    {
+      "in" : "hello?! world",
+      "out" : "Hello?! World"
+    },
+    {
+      "in" : "hello.\" world",
+      "out" : "Hello.\" World"
+    },
+    {
+      "in" : "hello.) world",
+      "out" : "Hello.) World"
+    }
+  ]
+}

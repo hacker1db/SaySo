@@ -1,9 +1,12 @@
 name: Nightly
 # Builds, signs with Developer ID, notarizes and publishes a test build as the `nightly` prerelease, which the
-# `sayso@nightly` Homebrew cask installs. Runs every night from main, skipped when main has not changed since the
-# last nightly.
+# `sayso@nightly` Homebrew cask installs. Runs from main, skipped when main has not changed since the last nightly.
 #
-# Two jobs, so code from a branch never runs next to the signing secrets:
+# GitHub cancels a macOS job that gets no hosted runner within about 15 minutes, and a workflow cannot extend that. So the
+# schedule has several slots a day: a slot that got no runner is retried by the next one, and once a nightly is published
+# the `gate` job ends the remaining slots on Linux without asking for a macOS runner.
+#
+# Two macOS jobs, so code from a branch never runs next to the signing secrets:
 #   build  runs the branch's own tests and build scripts, with no secrets and a read-only token
 #   sign   runs only this file and main's scripts on the finished app. From main it uses the `signing` environment; any other
 #          ref uses `signing-branch`, which waits for a reviewer to approve it (scripts/setup-signing.sh creates both)
@@ -11,7 +14,7 @@ name: Nightly
 #   gh workflow run nightly.yml -R hacker1db/SaySo -f ref=feat/foundry-speech-engine
 on:
   schedule:
-    - cron: "0 9 * * *"   # 09:00 UTC, about 1-2 am US Pacific
+    - cron: "17 3,9,15,21 * * *"   # UTC. Off the hour, when GitHub delays schedules less; they still often start hours late
   workflow_dispatch:
     inputs:
       ref:
@@ -22,55 +25,83 @@ permissions:
   contents: read
 concurrency: nightly
 jobs:
-  build:
-    runs-on: macos-15
-    env:
-      REF: ${{ inputs.ref || 'main' }}
-      GH_TOKEN: ${{ github.token }}
+  # Runs no repository code: resolve the requested revision before starting the macOS runner.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
-      skip: ${{ steps.skip.outputs.skip }}
-      sha: ${{ steps.skip.outputs.sha }}
-      version: ${{ steps.version.outputs.version }}
+      skip: ${{ steps.resolve.outputs.skip }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      environment: ${{ steps.resolve.outputs.environment }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || 'main' }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Skip if this commit is already the nightly
-        id: skip
+      - name: Pin the build and skip scheduled runs already published
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref || 'main' }}
         run: |
-          sha="$(git rev-parse HEAD)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]] && gh release view nightly --json body -q .body 2>/dev/null | grep -q "$sha"; then
+          # Actions expression comparisons ignore case. Only the exact main branch can skip review.
+          if [[ "$REF" == main ]]; then
+            sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+            echo "environment=signing" >> "$GITHUB_OUTPUT"
+          else
+            encoded="$(jq -rn --arg ref "$REF" '$ref | @uri')"
+            sha="$(gh api "repos/$GH_REPO/commits/$encoded" --jq .sha)"
+            echo "environment=signing-branch" >> "$GITHUB_OUTPUT"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then exit 0; fi
+          if gh release view nightly --json body -q .body 2>/dev/null | grep -Fq " at $sha (run "; then
             echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nightly already built from $sha"
           fi
 
+  build:
+    # Requested code runs in the workflow branch context. Deny access to its Actions cache.
+    cache-mode: none
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: macos-15
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the checkout before running repository code
+        id: commit
+        env:
+          EXPECTED: ${{ needs.gate.outputs.revision }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$EXPECTED"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Version
         id: version
-        if: steps.skip.outputs.skip != 'true'
         run: |
           base="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0)"
           echo "version=${base#v}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - if: steps.skip.outputs.skip != 'true'
-        run: ./scripts/test.sh
+      - run: ./scripts/test.sh
 
       - name: Build (not signed with the Developer ID)
-        if: steps.skip.outputs.skip != 'true'
         env:
           SAYSO_CHANNEL: nightly
           SAYSO_REF: ${{ inputs.ref || 'main' }}
-          SAYSO_COMMIT: ${{ steps.skip.outputs.sha }}
+          SAYSO_COMMIT: ${{ steps.commit.outputs.sha }}
           SAYSO_VERSION: ${{ steps.version.outputs.version }}
           SAYSO_BUILD: ${{ github.run_number }}
         run: |
           ./scripts/build.sh
           ditto -c -k --keepParent "build/SaySo Nightly.app" build/unsigned.zip
 
-      - if: steps.skip.outputs.skip != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-nightly
           path: build/unsigned.zip
@@ -78,10 +109,9 @@ jobs:
           retention-days: 7
 
   sign:
-    needs: build
-    if: needs.build.outputs.skip != 'true'
+    needs: [gate, build]
     runs-on: macos-15
-    environment: ${{ (inputs.ref || 'main') == 'main' && 'signing' || 'signing-branch' }}
+    environment: ${{ needs.gate.outputs.environment || 'signing-branch' }}
     permissions:
       contents: write   # create/update the nightly prerelease
       id-token: write   # cosign keyless signing via GitHub OIDC
@@ -92,7 +122,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       # The commit this workflow runs from (main), never the branch being built: its entitlements decide what gets signed.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-nightly
@@ -104,6 +134,17 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.hacker1db.personal-dictation.nightly
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = Sayso
           test "$(/usr/libexec/PlistBuddy -c 'Print :SaysoCommit' "$plist")" = "$BUILT_SHA"
+      # Re-running the sign job of an old run would publish its kept artifact over a newer nightly. Branch builds are deliberate.
+      - name: Refuse a commit older than the published nightly
+        if: needs.gate.outputs.environment == 'signing'
+        run: |
+          # shellcheck disable=SC2016  # the backticks are literal text in the notes
+          published="$(gh release view nightly --json body -q .body 2>/dev/null | sed -n 's/.*built from `main` at \([0-9a-f]\{40\}\) (run .*/\1/p' | head -1)"
+          if [[ -z "$published" || "$published" == "$BUILT_SHA" ]]; then exit 0; fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BUILT_SHA...$published" --jq .status)"
+          if [[ "$status" == ahead ]]; then
+            echo "::error::The nightly is already at $published, which is newer than $BUILT_SHA."; exit 1
+          fi
       - run: brew install cosign
 
       - name: Import Developer ID certificate
@@ -150,12 +191,16 @@ jobs:
           sha="$BUILT_SHA"
           notes="Test build, not a release. Version ${VERSION}, built from \`${REF}\` at ${sha} (run ${GITHUB_RUN_ID}).
           Install: \`brew install --cask hacker1db/sayso/sayso@nightly\`. Update: \`brew reinstall --cask sayso@nightly\`."
+          # Scheduled runs skip when the notes name main's commit, so they must name one only while its files are all there.
+          # --clobber deletes before it uploads: clear the notes first, write them last, and a failure in between is retried.
+          pending="A new test build is being published. If this message stays, publishing failed and a later run replaces it."
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly --prerelease --title "SaySo nightly (${REF})" --notes "$notes"
+            gh release edit nightly --notes "$pending"
           else
-            gh release create nightly --prerelease --target "$sha" --title "SaySo nightly (${REF})" --notes "$notes"
+            gh release create nightly --prerelease --target "$sha" --title "SaySo nightly" --notes "$pending"
           fi
           gh release upload nightly --clobber build/Sayso-nightly.zip build/Sayso-nightly.zip.sha256 build/Sayso-nightly.zip.sigstore.json
+          gh release edit nightly --prerelease --title "SaySo nightly (${REF})" --notes "$notes"
 
       - name: Remove signing keychain
         if: always()

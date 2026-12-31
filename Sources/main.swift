@@ -6,6 +6,8 @@ import Carbon.HIToolbox
 import ApplicationServices
 import ServiceManagement
 
+extension AVAudioEngine: RetirableEngine {}
+
 final class DictationApp: NSObject, NSApplicationDelegate {
     private static let engineSetupTimeout: TimeInterval = 6.0
     /// Each timed-out setup leaves a thread blocked in CoreAudio; stop trying after this many in a row.
@@ -23,36 +25,6 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         case cancelled
     }
 
-    /// Holds one stopped, pre-prepared AVAudioEngine on its owning `audioQueue` so dictation starts in ~65 ms
-    /// instead of ~230 ms (measured with `--self-test`). `prepare()` does not start audio IO (CoreAudio DeviceIsRunningSomewhere stays 0,
-    /// so macOS never shows the orange mic indicator while idle). Accessed only on its owning `audioQueue`.
-    private final class WarmAudioPool {
-        private struct Entry {
-            let engine: AVAudioEngine
-            let input: AVAudioInputNode
-            let voiceIsolation: Bool
-        }
-        private var entry: Entry?
-
-        func take(voiceIsolation: Bool) -> (AVAudioEngine, AVAudioInputNode)? {
-            guard let existing = entry else { return nil }
-            entry = nil
-            guard existing.voiceIsolation == voiceIsolation else { return nil }
-            return (existing.engine, existing.input)
-        }
-
-        func hasMatching(voiceIsolation: Bool) -> Bool {
-            entry?.voiceIsolation == voiceIsolation
-        }
-
-        func store(_ engine: AVAudioEngine, input: AVAudioInputNode, voiceIsolation: Bool) {
-            entry = Entry(engine: engine, input: input, voiceIsolation: voiceIsolation)
-        }
-
-        func clear() { entry = nil }
-        func owns(_ engine: AVAudioEngine) -> Bool { entry?.engine === engine }
-    }
-
     private final class SetupToken {
         private let lock = NSLock()
         private var cancelled = false
@@ -67,11 +39,12 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var audioQueue = DispatchQueue(label: "sayso.audio", qos: .userInteractive)
-    private var audioPool = WarmAudioPool()
+    private let retirer = EngineRetirer()
+    private lazy var audioPool = WarmAudioPool<AVAudioEngine>(retirer: retirer)
     private var engine: AVAudioEngine?
     private var inputNode: AVAudioInputNode?
     private var engineQueue: DispatchQueue?
-    private var enginePool: WarmAudioPool?
+    private var enginePool: WarmAudioPool<AVAudioEngine>?
     private var engineVoiceIsolation = false
     private let transcriber = LocalTranscriber()
     private var collector: AudioCollector?
@@ -190,25 +163,11 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             self.gesture.reset()
             self.releaseActivitySoon()
         }
-        audioObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
-            guard let self = self, let changed = note.object as? AVAudioEngine else { return }
-            let isCurrent = changed === self.engine
-            let running = isCurrent ? changed.isRunning : false
-            trace("audio configuration changed (current: %d, recording: %d, starting: %d, running: %d)",
-                  isCurrent ? 1 : 0, self.recording ? 1 : 0, self.starting ? 1 : 0, running ? 1 : 0)
-            if isCurrent {
-                if self.recording {
-                    // macOS often posts this right after the input starts; only a stopped engine is a real interruption.
-                    guard !running else { return }
-                    self.interruption = "The microphone configuration changed."
-                    self.stop()
-                } else if !self.starting {
-                    self.teardownEngine()
-                }
-            } else if !self.recording && !self.starting {
-                let pool = self.audioPool
-                self.audioQueue.async { if pool.owns(changed) { pool.clear() } }
-            }
+        // Delivered on the posting thread (queue nil), where only the engine's identity is read. AVFAudio can post this for an
+        // engine that is already being freed; retaining it past this block, for example by capturing it, crashes.
+        audioObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in
+            guard let changed = (note.object as? AVAudioEngine).map({ ObjectIdentifier($0) }) else { return }
+            DispatchQueue.main.async { self?.handleConfigurationChange(of: changed) }
         }
         installDefaultInputListener()
         installShortcut()
@@ -597,11 +556,34 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func handleConfigurationChange(of changed: ObjectIdentifier) {
+        let current = engine.flatMap { ObjectIdentifier($0) == changed ? $0 : nil }
+        let running = current?.isRunning ?? false
+        trace("audio configuration changed (current: %d, recording: %d, starting: %d, running: %d)",
+              current != nil ? 1 : 0, recording ? 1 : 0, starting ? 1 : 0, running ? 1 : 0)
+        if current != nil {
+            if recording {
+                // macOS often posts this right after the input starts; only a stopped engine is a real interruption.
+                guard !running else { return }
+                interruption = "The microphone configuration changed."
+                stop()
+            } else if !starting {
+                teardownEngine()
+            }
+        } else if !recording && !starting {
+            let pool = audioPool
+            audioQueue.async { if pool.owns(changed) { pool.clear() } }
+        }
+    }
+
     /// Abandons a hung or stale audio queue so the next toggle creates a fresh engine without blocking.
     private func abandonAudioQueue() {
         setupToken?.cancel(); setupToken = nil
+        // Retire the old warm engine on its own queue; if that queue is hung, the pending block keeps the engine alive.
+        let oldPool = audioPool
+        audioQueue.async { oldPool.clear() }
         audioQueue = DispatchQueue(label: "sayso.audio", qos: .userInteractive)
-        audioPool = WarmAudioPool()
+        audioPool = WarmAudioPool(retirer: retirer)
     }
 
     private static func buildAudioEngine(voiceIsolation: Bool) -> (AVAudioEngine, AVAudioInputNode) {
@@ -636,21 +618,22 @@ final class DictationApp: NSObject, NSApplicationDelegate {
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         let queue = audioQueue
         let pool = audioPool
+        let retirer = retirer
         let useVoiceIsolation = voiceIsolation
         queue.async {
             guard !pool.hasMatching(voiceIsolation: useVoiceIsolation) else { return }
             let started = CFAbsoluteTimeGetCurrent()
             let (newEngine, input) = Self.buildAudioEngine(voiceIsolation: useVoiceIsolation)
             let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0 && format.channelCount > 0 else { return }
+            guard format.sampleRate > 0 && format.channelCount > 0 else { retirer.retire(newEngine); return }
             newEngine.prepare()
-            pool.store(newEngine, input: input, voiceIsolation: useVoiceIsolation)
+            pool.store(newEngine, voiceIsolation: useVoiceIsolation)
             trace("audio engine prewarmed in %.0f ms (isolation: %d)", (CFAbsoluteTimeGetCurrent() - started) * 1000, useVoiceIsolation ? 1 : 0)
         }
     }
 
     /// Stops and removes any active tap on the engine's own audio queue without blocking the main thread.
-    /// When `keepWarm` is true (normal stop/cancel), re-prepares the stopped engine so the next start stays fast.
+    /// When `keepWarm` is true (normal stop/cancel), re-prepares the stopped engine so the next start stays fast; otherwise retires it.
     /// `drained` runs on the main queue once the engine is stopped and its tap removed (so every buffer the tap received is in
     /// the collector), or immediately when there is no engine.
     private func teardownEngine(keepWarm: Bool = false, drained: (() -> Void)? = nil) {
@@ -663,13 +646,16 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         engine = nil; inputNode = nil; engineQueue = nil; enginePool = nil; tapInstalled = false
         guard let activeEngine = activeEngine else { drained?(); return }
         let queue = activeQueue ?? audioQueue
+        let retirer = retirer
         queue.async {
             activeEngine.stop()
             if hadTap { activeInput?.removeTap(onBus: 0) }
             if let drained = drained { DispatchQueue.main.async(execute: drained) }
-            if keepWarm, !activeIsolation, let activeInput = activeInput, let activePool = activePool {
+            if keepWarm, !activeIsolation, let activePool = activePool {
                 activeEngine.prepare()
-                activePool.store(activeEngine, input: activeInput, voiceIsolation: activeIsolation)
+                activePool.store(activeEngine, voiceIsolation: activeIsolation)
+            } else {
+                retirer.retire(activeEngine)
             }
         }
     }
@@ -710,6 +696,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let token = SetupToken(); setupToken = token
         let queue = audioQueue
         let pool = audioPool
+        let retirer = retirer
         toggleAt = now
         let startedToggleAt = now
         holdActivity()
@@ -741,6 +728,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             /// Level updates for the pill are capped at ~25 Hz; the tap itself can fire 40+ times a second.
             final class LevelThrottle { var last: UInt64 = 0 }
             func tryStart(engine newEngine: AVAudioEngine, input: AVAudioInputNode, preprepared: Bool) -> EngineSetupResult {
+                // Unless it starts, nobody keeps this engine. Runs after any stop and removeTap below.
+                var started = false
+                defer { if !started { retirer.retire(newEngine) } }
                 if token.isCancelled { trace("aborting stale audio engine setup"); return .cancelled }
                 let format = input.outputFormat(forBus: 0)
                 trace("input format: %@ (isolation: %d, warm: %d)", format.description, input.isVoiceProcessingEnabled ? 1 : 0, preprepared ? 1 : 0)
@@ -781,12 +771,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                     newEngine.stop(); input.removeTap(onBus: 0)
                     return .cancelled
                 }
+                started = true
                 return .started(engine: newEngine, input: input, collector: buffer, warm: preprepared)
             }
 
             let setupResult: EngineSetupResult
-            if let (warmEngine, warmInput) = pool.take(voiceIsolation: useVoiceIsolation) {
-                let warmResult = tryStart(engine: warmEngine, input: warmInput, preprepared: true)
+            if let warmEngine = pool.take(voiceIsolation: useVoiceIsolation) {
+                let warmResult = tryStart(engine: warmEngine, input: warmEngine.inputNode, preprepared: true)
                 switch warmResult {
                 case .started, .cancelled:
                     setupResult = warmResult
@@ -808,13 +799,14 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func finishEngineSetup(id: UUID, queue: DispatchQueue, pool: WarmAudioPool, voiceIsolation: Bool, elapsedMs: Double, result: EngineSetupResult) {
+    private func finishEngineSetup(id: UUID, queue: DispatchQueue, pool: WarmAudioPool<AVAudioEngine>, voiceIsolation: Bool, elapsedMs: Double, result: EngineSetupResult) {
         guard starting, generation == id else {
             if case .started(let lateEngine, let lateInput, _, _) = result {
                 trace("discarding late audio engine setup")
-                queue.async {
+                queue.async { [retirer] in
                     lateEngine.stop()
                     lateInput.removeTap(onBus: 0)
+                    retirer.retire(lateEngine)
                 }
             }
             return
@@ -839,7 +831,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             // A configuration change can stop the engine before this result reaches main; don't record silence.
             guard startedEngine.isRunning else {
                 trace("audio engine stopped during setup")
-                queue.async { startedEngine.stop(); startedInput.removeTap(onBus: 0) }
+                queue.async { [retirer] in startedEngine.stop(); startedInput.removeTap(onBus: 0); retirer.retire(startedEngine) }
                 cleanup()
                 setState("Microphone changed · try again")
                 if selfTestSeconds != nil { trace("self-test could not start recording"); NSApp.terminate(nil) }
