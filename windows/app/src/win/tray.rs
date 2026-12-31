@@ -122,8 +122,18 @@ pub fn menu(window: HWND, state: &State) -> Option<Pick> {
     lines.into_iter().nth(picked.checked_sub(1)?)??.2
 }
 
+fn startup_command() -> Result<String> {
+    Ok(format!("\"{}\"", std::env::current_exe().map_err(windows::core::Error::from)?.display()))
+}
+
+/// Whether Windows starts this copy of SaySo. An entry for a copy that was moved or deleted does not count.
 pub fn autostart() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("SaySo"), RRF_RT_REG_SZ, None, None, None) }.is_ok()
+    let mut value = [0u16; 1024];
+    let mut size = size_of_val(&value) as u32;
+    let data = Some(value.as_mut_ptr().cast());
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("SaySo"), RRF_RT_REG_SZ, None, data, Some(&mut size)) };
+    let text = String::from_utf16_lossy(&value[..(size as usize / 2).saturating_sub(1).min(value.len())]);
+    read.is_ok() && startup_command().is_ok_and(|command| command.eq_ignore_ascii_case(&text))
 }
 
 /// Adds or removes SaySo in the current user's startup list. This needs no administrator rights.
@@ -135,8 +145,7 @@ pub fn set_autostart(on: bool) -> Result<()> {
                 result => result.ok(),
             };
         }
-        let exe = std::env::current_exe().map_err(windows::core::Error::from)?;
-        let command: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
+        let command: Vec<u16> = startup_command()?.encode_utf16().chain([0]).collect();
         let bytes = (command.len() * 2) as u32;
         RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("SaySo"), REG_SZ.0, Some(command.as_ptr().cast()), bytes).ok()
     }

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
-use sayso_engine::model::{ModelFile, FILES, REVISION};
+use sayso_engine::model::{ModelFile, FILES, REVISION, RUNTIME};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
 use windows::Win32::Networking::WinHttp::*;
@@ -60,12 +60,12 @@ impl Drop for Locks {
     }
 }
 
-/// Locks every file against writing, then checks its hash, so what was checked is what gets loaded. A wrong file is deleted, so
-/// the next start downloads it again.
-pub fn lock_and_verify(folder: &Path) -> Result<Locks> {
+/// Locks the runtime and every model file against writing, then checks its hash, so what was checked is what gets loaded. A
+/// wrong model file is deleted, so the next start downloads it again.
+pub fn lock_and_verify(runtime: &Path, folder: &Path) -> Result<Locks> {
     let mut locks = Locks(Vec::new());
-    for file in &FILES {
-        let path = folder.join(file.name);
+    let models = FILES.iter().map(|file| (file, folder.join(file.name)));
+    for (file, path) in std::iter::once((&RUNTIME, runtime.to_path_buf())).chain(models) {
         let wide = HSTRING::from(path.as_os_str());
         let handle =
             unsafe { CreateFileW(&wide, GENERIC_READ.0, FILE_SHARE_READ, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) }
@@ -82,6 +82,9 @@ pub fn lock_and_verify(folder: &Path) -> Result<Locks> {
         }
         drop(reader);
         if hash.finish()? != file.sha256 {
+            if file == &RUNTIME {
+                return Err("onnxruntime.dll is not the one that came with SaySo. Unzip SaySo again.".into());
+            }
             drop(locks);
             let _ = std::fs::remove_file(&path);
             return Err(format!("{} is damaged and was removed. Start SaySo again to download it.", file.name));
@@ -91,11 +94,36 @@ pub fn lock_and_verify(folder: &Path) -> Result<Locks> {
 }
 
 fn fetch(file: &ModelFile, to: &Path, progress: &dyn Fn(u64)) -> Result<()> {
-    let object = HSTRING::from(format!("/Avifenesh/Phonon-2-ONNX/resolve/{REVISION}/{}", file.name));
-    let failed = |e: windows::core::Error| format!("Download of {} failed: {}", file.name, e.message());
     let mut out = File::create(to).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new()?;
-    let mut total = 0u64;
+    let (mut done, mut failures) = (0, 0);
+    // Wi-Fi drops and laptops sleep. Each try goes on where the last one stopped, and progress resets the count.
+    while let Err(problem) = receive(file, &mut done, &mut |bytes, done| {
+        hash.update(bytes)?;
+        out.write_all(bytes).map_err(|e| e.to_string())?;
+        progress(done);
+        failures = 0;
+        Ok(())
+    }) {
+        failures += 1;
+        if failures == 5 {
+            return Err(format!("{problem} Start SaySo again to retry."));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2 * failures));
+    }
+    out.sync_all().map_err(|e| e.to_string())?;
+    if hash.finish()? != file.sha256 {
+        return Err(format!("{} failed its checksum. Nothing was installed.", file.name));
+    }
+    Ok(())
+}
+
+/// Downloads `file` from byte `done` on, and moves `done` along.
+fn receive(file: &ModelFile, done: &mut u64, take: &mut dyn FnMut(&[u8], u64) -> Result<()>) -> Result<()> {
+    let object = HSTRING::from(format!("/Avifenesh/Phonon-2-ONNX/resolve/{REVISION}/{}", file.name));
+    let failed = |e: windows::core::Error| format!("Download of {} failed: {}", file.name, e.message());
+    let range: Vec<u16> = format!("Range: bytes={done}-").encode_utf16().collect();
+    let (headers, expected_status) = if *done == 0 { (None, 200) } else { (Some(&range[..]), 206) };
     unsafe {
         let session =
             Internet::new(WinHttpOpen(w!("SaySo"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
@@ -112,7 +140,7 @@ fn fetch(file: &ModelFile, to: &Path, progress: &dyn Fn(u64)) -> Result<()> {
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(failed)?;
+        WinHttpSendRequest(request.0, headers, None, 0, 0, 0).map_err(failed)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(failed)?;
         let (mut status, mut size) = (0u32, 4u32);
         WinHttpQueryHeaders(
@@ -124,7 +152,7 @@ fn fetch(file: &ModelFile, to: &Path, progress: &dyn Fn(u64)) -> Result<()> {
             std::ptr::null_mut(),
         )
         .map_err(failed)?;
-        if status != 200 {
+        if status != expected_status {
             return Err(format!("Download of {} failed: the server answered {status}.", file.name));
         }
         let mut buffer = vec![0u8; 1 << 18];
@@ -134,18 +162,15 @@ fn fetch(file: &ModelFile, to: &Path, progress: &dyn Fn(u64)) -> Result<()> {
             if read == 0 {
                 break;
             }
-            total += read as u64;
-            if total > file.bytes {
+            *done += read as u64;
+            if *done > file.bytes {
                 return Err(format!("{} is larger than expected.", file.name));
             }
-            hash.update(&buffer[..read as usize])?;
-            out.write_all(&buffer[..read as usize]).map_err(|e| e.to_string())?;
-            progress(total);
+            take(&buffer[..read as usize], *done)?;
         }
     }
-    out.sync_all().map_err(|e| e.to_string())?;
-    if hash.finish()? != file.sha256 {
-        return Err(format!("{} failed its checksum. Nothing was installed.", file.name));
+    if *done < file.bytes {
+        return Err(format!("Download of {} stopped early.", file.name));
     }
     Ok(())
 }

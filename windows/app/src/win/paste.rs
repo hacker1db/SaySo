@@ -88,16 +88,17 @@ pub fn press_ctrl_v() -> bool {
 }
 
 /// Whether Windows will drop our key presses because `window` belongs to an app running as administrator and SaySo is not.
-/// Windows reports no error in that case, so this has to be asked first.
+/// Windows reports no error in that case, so this has to be asked first. An app that refuses to be asked counts as one.
 pub fn blocked_by_elevation(window: HWND) -> bool {
     unsafe {
         let mut process = 0;
         GetWindowThreadProcessId(window, Some(&mut process));
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else { return false };
-        // Reading the token of an elevated process is refused, so a refusal counts as elevated.
-        let target = elevated(handle).unwrap_or(true);
-        let _ = CloseHandle(handle);
-        target && !elevated(GetCurrentProcess()).unwrap_or(false)
+        let target = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).and_then(|handle| {
+            let answer = elevated(handle);
+            let _ = CloseHandle(handle);
+            answer
+        });
+        target.unwrap_or(true) && !elevated(GetCurrentProcess()).unwrap_or(false)
     }
 }
 

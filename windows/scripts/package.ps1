@@ -31,13 +31,13 @@ SaySo for Windows (test build)
 4. Put the cursor where you want the text.
    - Hold Right Ctrl, talk, and let go. Or:
    - Double-tap Right Ctrl, talk, and tap it once to finish.
-   - Ctrl+Alt+Space starts and stops too.
    Click the dark bar at the bottom of the screen to cancel.
 
 The SaySo icon near the clock has the settings: another key, custom words, and starting with Windows.
 
 SaySo turns the microphone on when you press Right Ctrl, so that it does not miss your first word. If the press was not a
-dictation, it throws the recording away.
+dictation, it throws the recording away. On a Bluetooth headset this can interrupt your music. The Right Shift setting waits
+until you have held the key for 0.4 seconds, so start talking when the bar appears.
 
 It needs a 64-bit Intel or AMD PC with Windows 10 or 11 and about 1.5 GB of free memory. English only.
 

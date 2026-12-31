@@ -35,10 +35,18 @@ impl Cleanup {
     }
 }
 
-/// A transcription of `pending[..end]`, made in case the user was finished.
+/// A transcription of everything so far, made in case the user was finished.
 struct Guess {
     id: usize,
-    end: usize,
+    kept: Kept,
+}
+
+/// What preparing the pending audio keeps: the trimmed range, and which frames in it count as speech. Frames are judged against
+/// the room's noise, so a longer pause can turn an earlier quiet word into speech. Two equal values mean the same words went in.
+#[derive(PartialEq, Eq)]
+struct Kept {
+    range: (usize, usize),
+    speech: Vec<u8>,
 }
 
 pub struct Stream {
@@ -81,7 +89,8 @@ impl Stream {
             return None;
         }
         if let Some(cut) = audio_prep::plan_cut(&self.energies, MIN_CHUNK_SECONDS, MAX_CHUNK_SECONDS) {
-            let job = self.commit(cut);
+            // A current guess holds all speech so far, and what is left after the cut is quiet.
+            let job = if self.commit_guess() { None } else { self.commit(cut) };
             self.pending.drain(..cut);
             self.energies.drain(..cut / FRAME_SAMPLES);
             self.guess = None;
@@ -92,15 +101,14 @@ impl Stream {
         }
         let end = self.energies.len() * FRAME_SAMPLES;
         let job = self.job(end)?;
-        self.guess = Some(Guess { id: job.id, end });
+        self.guess = self.kept().map(|kept| Guess { id: job.id, kept });
         Some(job)
     }
 
     /// The user stopped. Returns the last job, if the audio left over needs one.
     pub fn finish(&mut self) -> Option<Job> {
         self.finished = true;
-        if self.guess_is_current() {
-            self.committed.extend(self.guess.take().map(|g| g.id));
+        if self.commit_guess() {
             return None;
         }
         self.commit(self.pending.len())
@@ -128,11 +136,25 @@ impl Stream {
         Some((text_cleanup::join(&parts), error))
     }
 
-    /// Whether the last guess still covers all speech so far. Trimming keeps 210 ms after the last word, and a guess is made
-    /// after 300 ms of quiet, so the trimmed audio is the same.
+    /// Whether transcribing again now would be given the same words as the last guess.
     fn guess_is_current(&self) -> bool {
-        let Some(guess) = &self.guess else { return false };
-        audio_prep::trim_range(&self.energies, self.pending.len()).is_some_and(|(_, end)| end <= guess.end)
+        self.guess.as_ref().is_some_and(|guess| self.kept().is_some_and(|now| now == guess.kept))
+    }
+
+    /// Makes a current guess part of the transcript. Returns false if there is none.
+    fn commit_guess(&mut self) -> bool {
+        let current = self.guess_is_current();
+        if current {
+            self.committed.extend(self.guess.take().map(|g| g.id));
+        }
+        current
+    }
+
+    fn kept(&self) -> Option<Kept> {
+        let range = audio_prep::trim_range(&self.energies, self.pending.len())?;
+        let mut speech = audio_prep::speech_mask_bytes(&self.energies, 0);
+        speech.truncate(range.1.div_ceil(FRAME_SAMPLES));
+        Some(Kept { range, speech })
     }
 
     fn commit(&mut self, end: usize) -> Option<Job> {
@@ -186,6 +208,33 @@ mod tests {
         assert_eq!(s.transcript(), None, "the guess is still running");
         s.result(jobs[0].id, Ok("um hello there".into()));
         assert_eq!(s.transcript(), Some(("Hello there".into(), None)));
+    }
+
+    /// A longer pause lowers the measured room noise, and an opening word that was too quiet to count becomes speech.
+    #[test]
+    fn a_quiet_first_word_is_not_lost() {
+        let level = |seconds: f64, level: f32| -> Vec<f32> {
+            (0..(seconds * RATE as f64) as usize).map(|i| (i as f32 * 0.2).sin() * level * std::f32::consts::SQRT_2).collect()
+        };
+        let mut s = stream();
+        let clip = [level(0.6, 0.015), level(3.0, 0.25), level(0.6, 0.0005)].concat();
+        let mut jobs = feed(&mut s, &clip, true);
+        jobs.extend(s.finish());
+        let mut fresh = stream();
+        feed(&mut fresh, &clip, false);
+        assert_eq!(jobs.last().unwrap().audio.len(), fresh.finish().unwrap().audio.len());
+    }
+
+    #[test]
+    fn a_cut_uses_the_guess_instead_of_repeating_it() {
+        let mut s = stream();
+        feed(&mut s, &audio(0.5, false), true);
+        feed(&mut s, &audio(7.0, true), true);
+        let jobs = feed(&mut s, &audio(1.0, false), true);
+        assert_eq!(jobs.len(), 1);
+        assert!(s.finish().is_none());
+        s.result(jobs[0].id, Ok("once".into()));
+        assert_eq!(s.transcript(), Some(("Once".into(), None)));
     }
 
     #[test]

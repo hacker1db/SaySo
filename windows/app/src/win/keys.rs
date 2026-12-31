@@ -57,6 +57,15 @@ fn held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
+/// Whether the dictation key is down right now. Windows does not report a release that happens on the lock screen or in an app
+/// running as administrator, so a held key has to be checked.
+pub fn trigger_held(trigger: Trigger) -> bool {
+    held(match trigger {
+        Trigger::RightCtrl => VK_RCONTROL,
+        Trigger::RightShift => VK_RSHIFT,
+    })
+}
+
 /// Whether a key that would change Ctrl+V into another shortcut is down.
 pub fn modifier_held() -> bool {
     [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)

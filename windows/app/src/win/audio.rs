@@ -6,8 +6,8 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use windows::core::{Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::core::{Owned, Result, HSTRING, PCWSTR};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -71,7 +71,7 @@ unsafe fn record(
         device.client.Start()?;
         let mut last_audio = Instant::now();
         let outcome = loop {
-            WaitForSingleObject(device.ready, 100);
+            WaitForSingleObject(*device.ready, 100);
             match device.read() {
                 Ok(samples) if samples.is_empty() => {}
                 Ok(samples) => {
@@ -116,7 +116,8 @@ struct Device {
     id: HSTRING,
     client: IAudioClient,
     capture: IAudioCaptureClient,
-    ready: HANDLE,
+    /// Last, because WASAPI may signal it until `client` is gone, and fields are dropped in order.
+    ready: Owned<HANDLE>,
 }
 
 impl Device {
@@ -138,9 +139,9 @@ impl Device {
         let buffer = 2_000_000; // 200 ms in 100 ns units, so a busy moment loses no audio
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &format, None)?;
         let capture = client.GetService()?;
-        let ready = CreateEventW(None, false, false, PCWSTR::null())?;
+        let ready = Owned::new(CreateEventW(None, false, false, PCWSTR::null())?);
         let device = Device { id: endpoint_id(&endpoint)?, client, capture, ready };
-        device.client.SetEventHandle(device.ready)?;
+        device.client.SetEventHandle(*device.ready)?;
         Ok(device)
     }
 
@@ -164,14 +165,6 @@ impl Device {
             self.capture.ReleaseBuffer(frames)?;
         }
         Ok(out)
-    }
-}
-
-impl Drop for Device {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.ready);
-        }
     }
 }
 

@@ -23,11 +23,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE};
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::settings::Settings;
+use crate::settings::{Settings, Trigger};
 use crate::stream::{Cleanup, Job, Stream};
 
 const WM_EVENT: u32 = WM_APP + 1;
@@ -38,7 +37,6 @@ const TIMER_HOLD: usize = 1;
 const TIMER_PILL: usize = 2;
 const TIMER_PASTE: usize = 3;
 
-const HOTKEY_TOGGLE: i32 = 1;
 /// Catches a recording someone left running.
 const LONGEST_DICTATION: Duration = Duration::from_secs(2 * 60 * 60);
 /// A held key repeats at most this far apart. A second press after a longer gap means Windows never reported the release,
@@ -49,7 +47,9 @@ const WORDS_TEMPLATE: &str = "# Custom words, one per line: what SaySo hears => 
 
 pub enum Event {
     Progress(u64),
-    Ready,
+    Ready {
+        timings: String,
+    },
     EngineFailed(String),
     /// The answer to a job. A job from a cancelled dictation is answered too, so the count of running jobs stays right.
     Text {
@@ -233,9 +233,6 @@ fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
     tray::add(window, "SaySo: loading");
     keys::listen(window)?;
     unsafe {
-        if RegisterHotKey(Some(window), HOTKEY_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err() {
-            with_app(|app| app.log("Ctrl+Alt+Space belongs to another app"));
-        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
@@ -286,10 +283,6 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             });
             // Windows frees the input data here.
             DefWindowProcW(window, message, wparam, lparam)
-        }
-        WM_HOTKEY => {
-            with_app(App::toggle);
-            LRESULT(0)
         }
         WM_TIMER => {
             with_app(|app| app.on_timer(wparam.0));
@@ -348,7 +341,10 @@ fn tray_menu(window: HWND) {
                 if !path.exists() {
                     let _ = std::fs::write(&path, WORDS_TEMPLATE);
                 }
-                unsafe { ShellExecuteW(None, w!("open"), w!("notepad.exe"), &quoted(&path), PCWSTR::null(), SW_SHOWNORMAL) };
+                // The full path, so that a notepad.exe in SaySo's own folder is never the one that starts.
+                let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                let notepad = HSTRING::from(format!("{windows}\\System32\\notepad.exe"));
+                unsafe { ShellExecuteW(None, w!("open"), &notepad, &quoted(&path), PCWSTR::null(), SW_SHOWNORMAL) };
             }
         }
         Some(tray::Pick::ToggleAutostart) => {
@@ -433,14 +429,18 @@ impl App {
             self.drop_provisional(); // a tap, not a hold
             return;
         }
-        let repeat = self.key_down.is_some_and(|last| now - last < KEY_REPEAT_GAP);
+        // While a hold is recording, `refresh_pill` notices a missed release, so every further press is a repeat.
+        let repeat = self.key_down.is_some_and(|last| self.gesture.hold_active || now - last < KEY_REPEAT_GAP);
         self.key_down = Some(now);
-        if repeat {
+        // The text of the last dictation is still on its way. A new one could only throw it away.
+        if repeat || self.phase == Phase::Finishing {
             return;
         }
         // One fixed code: the gesture only needs to know it is the same key each time.
         let output = self.gesture.trigger_down(now, Some(0), active);
-        if self.phase == Phase::Idle && matches!(self.engine, EngineState::Ready) {
+        // Right Shift is pressed for every capital letter, so it turns the microphone on only once it is a dictation.
+        let early = self.settings.trigger == Trigger::RightCtrl;
+        if early && self.phase == Phase::Idle && matches!(self.engine, EngineState::Ready) {
             self.begin(Phase::Provisional);
         }
         self.on_gesture(output);
@@ -452,18 +452,9 @@ impl App {
     fn on_gesture(&mut self, output: GestureOutput) {
         match output {
             GestureOutput::Start => self.listen(),
-            GestureOutput::Stop => self.finish(),
+            GestureOutput::Stop => self.finish(false),
             GestureOutput::Cancel => self.cancel(),
             GestureOutput::None => {}
-        }
-    }
-
-    fn toggle(&mut self) {
-        if self.phase == Phase::Listening {
-            self.finish();
-        } else {
-            self.drop_provisional();
-            self.listen();
         }
     }
 
@@ -471,7 +462,7 @@ impl App {
         match id {
             TIMER_HOLD => {
                 self.stop_timer(TIMER_HOLD);
-                if keys::mouse_button_held() {
+                if keys::mouse_button_held() || !keys::trigger_held(self.settings.trigger) {
                     self.gesture.other_input();
                     self.drop_provisional();
                 }
@@ -486,8 +477,11 @@ impl App {
 
     fn refresh_pill(&mut self) {
         if self.phase == Phase::Listening {
-            if self.started.elapsed() > LONGEST_DICTATION {
-                return self.finish();
+            let released = self.gesture.hold_active && !keys::trigger_held(self.settings.trigger);
+            if released || self.started.elapsed() > LONGEST_DICTATION {
+                self.gesture.reset();
+                self.key_down = None;
+                return self.finish(true);
             }
             let seconds = self.started.elapsed().as_secs();
             let stop = if self.gesture.hold_active { "release" } else { "tap" };
@@ -526,32 +520,36 @@ impl App {
         if matches!(self.phase, Phase::Listening | Phase::Finishing) {
             return;
         }
-        match &self.engine {
-            EngineState::Ready => {}
-            EngineState::Loading => return self.notice("SaySo is still loading"),
-            EngineState::Failed(reason) => {
-                let reason = reason.clone();
-                return self.notice(&reason);
-            }
+        let not_ready = match &self.engine {
+            EngineState::Ready => None,
+            EngineState::Loading => Some("SaySo is still loading".to_string()),
+            EngineState::Failed(reason) => Some(reason.clone()),
+        };
+        if let Some(reason) = not_ready {
+            self.gesture.reset();
+            return self.notice(&reason);
         }
-        // Idle here means there was no key-down (Ctrl+Alt+Space) or the microphone failed at once, which deserves another try.
+        // Idle here means the microphone was not started early, or that it failed at once, which deserves another try.
         if self.phase == Phase::Idle {
             self.begin(Phase::Listening);
         }
         self.phase = Phase::Listening;
         self.paste_waiting = None;
+        self.stop_timer(TIMER_PASTE);
         self.notice_until = None;
         self.refresh_pill();
         self.set_timer(TIMER_PILL, 250);
     }
 
-    fn finish(&mut self) {
+    /// `automatic` means the user did not ask for the stop. The window in front may then have nothing to do with the dictation,
+    /// so the text is only copied.
+    fn finish(&mut self, automatic: bool) {
         if self.phase != Phase::Listening {
             return;
         }
         self.phase = Phase::Finishing;
         self.stopped = Instant::now();
-        self.target = unsafe { GetForegroundWindow() };
+        self.target = if automatic { HWND::default() } else { unsafe { GetForegroundWindow() } };
         self.pill.show("Transcribing");
         let _ = self.microphone.send(audio::Command::Stop);
     }
@@ -581,10 +579,15 @@ impl App {
     }
 
     fn submit(&mut self, job: Option<Job>) {
-        if let Some(job) = job {
-            if self.jobs.send((self.session, job)).is_ok() {
-                self.running_jobs += 1;
-            }
+        let Some(job) = job else { return };
+        if self.jobs.send((self.session, job)).is_ok() {
+            self.running_jobs += 1;
+        } else {
+            // The speech thread is gone, so no text will ever come back.
+            let reason = "The speech engine stopped. Quit SaySo and start it again.";
+            self.engine = EngineState::Failed(reason.into());
+            self.abandon();
+            self.notice(reason);
         }
     }
 
@@ -601,11 +604,13 @@ impl App {
                 tray::set_tip(self.window, &format!("SaySo: downloading the speech model, {percent}%"));
                 if self.phase == Phase::Idle {
                     self.pill.show(&format!("Downloading the speech model: {percent}%"));
-                    self.notice_until = Some(Instant::now() + Duration::from_secs(4));
+                    // On a slow line 1% takes minutes. "Ready" or an error replaces this.
+                    self.notice_until = Some(Instant::now() + Duration::from_secs(600));
                     self.set_timer(TIMER_PILL, 250);
                 }
             }
-            Event::Ready => {
+            Event::Ready { timings } => {
+                self.log(&timings);
                 self.engine = EngineState::Ready;
                 tray::set_tip(self.window, &self.status());
                 let key = self.settings.trigger.title();
@@ -635,7 +640,7 @@ impl App {
                     Phase::Provisional => self.abandon(),
                     Phase::Listening | Phase::Finishing if heard_audio => {
                         if self.phase == Phase::Listening {
-                            self.finish();
+                            self.finish(true);
                         }
                         self.problem = Some(message);
                         self.end_of_audio();
@@ -689,8 +694,8 @@ impl App {
     fn try_waiting_paste(&mut self) {
         let Some(since) = self.paste_waiting else { return };
         let in_front = unsafe { GetForegroundWindow() };
-        let obstacle = if in_front != self.target || in_front.is_invalid() {
-            Some("You changed windows. Press Ctrl+V to paste.")
+        let obstacle = if in_front != self.target || in_front.is_invalid() || in_front == self.window {
+            Some("The text is copied. Press Ctrl+V to paste it.")
         } else if paste::blocked_by_elevation(in_front) {
             Some("That app runs as administrator. Press Ctrl+V to paste.")
         } else if since.elapsed() > Duration::from_secs(5) {

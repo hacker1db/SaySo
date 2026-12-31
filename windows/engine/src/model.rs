@@ -26,6 +26,13 @@ pub const DECODER: &str = "decoder_joint-model.onnx";
 pub const FEATURES: &str = "preprocessor-model.onnx";
 pub const VOCAB: &str = "vocab.txt";
 
+/// `onnxruntime.dll` from Microsoft's win-x64 release 1.32.0, which ships next to the app.
+pub const RUNTIME: ModelFile = ModelFile {
+    name: "onnxruntime.dll",
+    bytes: 20_602_168,
+    sha256: "348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042",
+};
+
 /// Everything to download. NOTICE carries the attribution the CC-BY-4.0 licence asks for.
 pub const FILES: [ModelFile; 5] = [
     ModelFile { name: ENCODER, bytes: 614_486_780, sha256: "3c100e38ca2e70623c928ab5c5414c62848603ea3d943a7f2e1c3ce1d92fc04b" },
