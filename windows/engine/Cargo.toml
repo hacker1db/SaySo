@@ -1,0 +1,10 @@
+[package]
+name = "sayso-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Pinned exactly: 2.0 has no stable release yet. `load-dynamic` opens Microsoft's ONNX Runtime from a path we choose, so the
+# build downloads no binaries.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }

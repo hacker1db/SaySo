@@ -1,0 +1,55 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Download the pinned runtime and model
+        shell: pwsh
+        run: |
+          foreach ($encoder in 'int8', 'exact') {
+            ./scripts/fetch.ps1 -Bench target/release/sayso-bench.exe -Out "$env:RUNNER_TEMP/sayso" -Encoder $encoder
+          }
+      - name: Synthesize speech clips
+        shell: powershell # System.Speech is only in Windows PowerShell
+        run: ./scripts/make-clips.ps1 -Out "$env:RUNNER_TEMP/clips"
+      - name: Run the model and time it
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP/sayso"
+          $clips = 'short', 'typical', 'medium', 'long' | ForEach-Object { "$env:RUNNER_TEMP/clips/$_.wav" }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          "CPU: $($cpu.Name), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads`n" | Tee-Object report.md
+          foreach ($encoder in 'int8', 'exact') {
+            foreach ($threads in 1, 2, 4) {
+              & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" $encoder $threads 20 @clips | Tee-Object report.md -Append
+              if ($LASTEXITCODE -ne 0) { throw "the $encoder benchmark failed" }
+            }
+          }
+          Get-Content report.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          # A wrong decoder or feature graph still runs and prints nonsense, so check the words too. Every one of the six runs
+          # must get this sentence right.
+          $right = @(Select-String -Path report.md -Pattern '^- short: Please move the budget meeting to Thursday').Count
+          if ($right -ne 6) { throw "only $right of 6 runs transcribed the short clip correctly" }
