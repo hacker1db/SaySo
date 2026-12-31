@@ -154,6 +154,15 @@ void sayso_gesture_reset(SaysoTapGesture *gesture);
 /* Statistics */
 double sayso_stats_saved_seconds(int64_t words, double seconds);
 
+/* Draft */
+int32_t sayso_draft_save(const uint8_t *folder_ptr, size_t folder_len,
+                         const uint8_t *text_ptr, size_t text_len);
+int32_t sayso_draft_clear(const uint8_t *folder_ptr, size_t folder_len);
+int32_t sayso_draft_keep_interrupted(const uint8_t *folder_ptr, size_t folder_len);
+int32_t sayso_draft_recoverable(const uint8_t *folder_ptr, size_t folder_len,
+                                bool *out_has, SaysoBuf *out_text);
+int32_t sayso_draft_clear_recoverable(const uint8_t *folder_ptr, size_t folder_len);
+
 #ifdef __cplusplus
 }
 #endif

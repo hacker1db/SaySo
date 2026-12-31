@@ -15,6 +15,9 @@ pub mod audio_prep;
 pub mod clarify_guard;
 
 #[forbid(unsafe_code)]
+pub mod draft;
+
+#[forbid(unsafe_code)]
 pub mod shortcut;
 
 #[forbid(unsafe_code)]

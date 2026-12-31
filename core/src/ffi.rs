@@ -1289,6 +1289,120 @@ pub extern "C" fn sayso_stats_saved_seconds(words: i64, seconds: f64) -> f64 {
     crate::statistics::saved_seconds(words, seconds)
 }
 
+/// # Safety
+/// `folder_ptr`/`folder_len` and `text_ptr`/`text_len` must be valid UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_draft_save(
+    folder_ptr: *const u8,
+    folder_len: usize,
+    text_ptr: *const u8,
+    text_len: usize,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees valid UTF-8 folder path.
+        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees valid UTF-8 text.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        crate::draft::save(std::path::Path::new(folder), text);
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `folder_ptr`/`folder_len` must be valid UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_draft_clear(folder_ptr: *const u8, folder_len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees valid UTF-8 folder path.
+        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        crate::draft::clear(std::path::Path::new(folder));
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `folder_ptr`/`folder_len` must be valid UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_draft_keep_interrupted(
+    folder_ptr: *const u8,
+    folder_len: usize,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees valid UTF-8 folder path.
+        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        crate::draft::keep_interrupted(std::path::Path::new(folder));
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `folder_ptr`/`folder_len` must be valid UTF-8; `out_has` and `out_text` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_draft_recoverable(
+    folder_ptr: *const u8,
+    folder_len: usize,
+    out_has: *mut bool,
+    out_text: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_text.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees valid UTF-8 folder path.
+        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::draft::recoverable(std::path::Path::new(folder)) {
+            Some(text) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_text = SaysoBuf::from_string(text);
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_text = SaysoBuf::empty();
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `folder_ptr`/`folder_len` must be valid UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_draft_clear_recoverable(
+    folder_ptr: *const u8,
+    folder_len: usize,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees valid UTF-8 folder path.
+        let folder = match unsafe { read_str(folder_ptr, folder_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        crate::draft::clear_recoverable(std::path::Path::new(folder));
+        SAYSO_OK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
