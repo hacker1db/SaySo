@@ -8,5 +8,8 @@
 #[allow(unsafe_code)]
 pub mod ffi;
 
+#[forbid(unsafe_code)]
+pub mod text_cleanup;
+
 /// ABI version reported across the C FFI for smoke checks.
 pub const ABI_VERSION: u32 = 1;

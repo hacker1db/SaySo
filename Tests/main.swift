@@ -283,6 +283,41 @@ check(TextCleanup.customWordsIdempotent("say so => SaySo"), "simple rule is idem
 check(!TextCleanup.customWordsIdempotent("deck => deck slides"), "self-expanding rule is not idempotent")
 check(TextCleanup.regex("a+") === TextCleanup.regex("a+"), "regex compiled once")
 
+// Parity corpus captured against the original Swift implementation (includes emoji, combining marks, RTL, CJK, fillers, repeats, corrections).
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/text_cleanup_parity.json"))
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    for item in json["tidy"] as! [[String: String]] {
+        let got = TextCleanup.tidy(item["in"]!)
+        check(got == item["out"]!, "parity tidy(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["corrections"] as! [[String: String]] {
+        let got = TextCleanup.corrections(item["in"]!)
+        check(got == item["out"]!, "parity corrections(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["capitalize"] as! [[String: String]] {
+        let got = TextCleanup.capitalizeSentences(item["in"]!)
+        check(got == item["out"]!, "parity capitalize(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["custom"] as! [[String: String]] {
+        let got = TextCleanup.applyCustomWords(item["text"]!, rules: item["rules"]!)
+        check(got == item["out"]!, "parity custom(\(item["text"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["idempotent"] as! [[String: Any]] {
+        let got = TextCleanup.customWordsIdempotent(item["rules"] as! String)
+        check(got == (item["out"] as! Bool), "parity idempotent(\(item["rules"]!))")
+    }
+    for item in json["join"] as! [[String: Any]] {
+        let got = TextCleanup.join(item["parts"] as! [String])
+        check(got == (item["out"] as! String), "parity join(\(item["parts"]!)): got \(got.debugDescription)")
+    }
+    let longIn = Array(repeating: "um, so I want I want to check the the 5 mm cable, uh, on Tuesday, no, Wednesday.", count: 150).joined(separator: " ")
+    let longTidied = TextCleanup.tidy(longIn)
+    check(!longTidied.contains(" um") && !longTidied.contains(" uh") && longTidied.contains("5 mm") && !longTidied.contains("the the"), "very long input tidied cleanly")
+} catch {
+    check(false, "failed to load TextCleanup parity fixtures: \(error)")
+}
+
 // MARK: Spoken corrections
 func fixIs(_ input: String, _ expected: String, line: Int = #line) {
     let got = TextCleanup.corrections(input)

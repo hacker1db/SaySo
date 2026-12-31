@@ -14,6 +14,24 @@ enum RustCore {
         }
     }
 
+    /// Borrows an array of Swift Strings as contiguous `SaysoStrView` descriptors for the duration of `body`.
+    static func withUTF8Views<R>(_ strings: [String], _ body: (UnsafePointer<SaysoStrView>?, Int) -> R) -> R {
+        if strings.isEmpty { return body(nil, 0) }
+        var views: [SaysoStrView] = []
+        views.reserveCapacity(strings.count)
+        func step(_ index: Int) -> R {
+            if index == strings.count {
+                return views.withUnsafeBufferPointer { buf in body(buf.baseAddress, buf.count) }
+            }
+            var elem = strings[index]
+            return elem.withUTF8 { buf in
+                views.append(SaysoStrView(ptr: buf.baseAddress, len: buf.count))
+                return step(index + 1)
+            }
+        }
+        return step(0)
+    }
+
     /// Copies a Rust-owned `SaysoBuf` into a Swift `String` and frees the Rust buffer.
     @inline(__always)
     static func takeString(_ buf: SaysoBuf) -> String {

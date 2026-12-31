@@ -130,7 +130,6 @@ pub(crate) fn guard<F: FnOnce() -> i32>(f: F) -> i32 {
 }
 
 /// Safety: caller must pass either `(null, 0)` or a valid readable range of `len` bytes.
-#[allow(dead_code)]
 pub(crate) unsafe fn read_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], i32> {
     if len == 0 {
         return Ok(&[]);
@@ -143,7 +142,6 @@ pub(crate) unsafe fn read_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u
 }
 
 /// Safety: caller must pass either `(null, 0)` or valid UTF-8 of `len` bytes.
-#[allow(dead_code)]
 pub(crate) unsafe fn read_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
     // SAFETY: Delegates pointer/length validation to `read_bytes`.
     let bytes = unsafe { read_bytes(ptr, len)? };
@@ -198,6 +196,194 @@ pub extern "C" fn sayso_str_list_free(list: SaysoStrList) {
         }
         SAYSO_OK
     });
+}
+
+/// Safety: `out` must be non-null and writable for a single `SaysoBuf`.
+unsafe fn write_buf(out: *mut SaysoBuf, s: String) -> i32 {
+    if out.is_null() {
+        return SAYSO_ERR_NULL;
+    }
+    // SAFETY: Caller verified `out` is non-null and valid for writing `SaysoBuf`.
+    unsafe {
+        *out = SaysoBuf::from_string(s);
+    }
+    SAYSO_OK
+}
+
+/// # Safety
+/// `ptr`/`len` must describe valid readable UTF-8 bytes (or null with len 0); `out` must be valid for writing a `SaysoBuf`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_tidy(
+    ptr: *const u8,
+    len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let text = match unsafe { read_str(ptr, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::text_cleanup::tidy(text);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
+}
+
+/// # Safety
+/// `ptr`/`len` must describe valid readable UTF-8 bytes (or null with len 0); `out` must be valid for writing a `SaysoBuf`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_corrections(
+    ptr: *const u8,
+    len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let text = match unsafe { read_str(ptr, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::text_cleanup::corrections(text);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
+}
+
+/// # Safety
+/// `ptr`/`len` must describe valid readable UTF-8 bytes (or null with len 0); `out` must be valid for writing a `SaysoBuf`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_capitalize_sentences(
+    ptr: *const u8,
+    len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let text = match unsafe { read_str(ptr, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::text_cleanup::capitalize_sentences(text);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` and `rules_ptr`/`rules_len` must be valid readable UTF-8 slices (or null with len 0); `out` must be valid for writing a `SaysoBuf`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_apply_custom_words(
+    text_ptr: *const u8,
+    text_len: usize,
+    rules_ptr: *const u8,
+    rules_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let rules = match unsafe { read_str(rules_ptr, rules_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::text_cleanup::apply_custom_words(text, rules);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
+}
+
+/// # Safety
+/// `rules_ptr`/`rules_len` must be valid readable UTF-8 (or null with len 0); `out` must be valid for writing a `SaysoStrList`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_custom_rules(
+    rules_ptr: *const u8,
+    rules_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let rules = match unsafe { read_str(rules_ptr, rules_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let pairs = crate::text_cleanup::custom_rules(rules);
+        let mut flat = Vec::with_capacity(pairs.len() * 2);
+        for (from, to) in pairs {
+            flat.push(from);
+            flat.push(to);
+        }
+        // SAFETY: `out` is non-null and valid for writing `SaysoStrList`.
+        unsafe {
+            *out = SaysoStrList::from_vec(flat);
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `rules_ptr`/`rules_len` must be valid readable UTF-8 (or null with len 0); `out` must be valid for writing a `bool`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_custom_words_idempotent(
+    rules_ptr: *const u8,
+    rules_len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller passes borrowed UTF-8 bytes valid for this call.
+        let rules = match unsafe { read_str(rules_ptr, rules_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::text_cleanup::custom_words_idempotent(rules);
+        // SAFETY: `out` is non-null and valid for writing `bool`.
+        unsafe {
+            *out = res;
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `parts_ptr`/`parts_len` must describe a valid slice of `SaysoStrView`, each pointing to valid UTF-8; `out` must be valid for writing a `SaysoBuf`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_text_join(
+    parts_ptr: *const SaysoStrView,
+    parts_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if parts_len > 0 && parts_ptr.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        let views = if parts_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees `parts_ptr` is valid for `parts_len` `SaysoStrView` items.
+            unsafe { std::slice::from_raw_parts(parts_ptr, parts_len) }
+        };
+        let mut parts = Vec::with_capacity(views.len());
+        for v in views {
+            // SAFETY: Each `SaysoStrView` points to valid UTF-8 for the duration of this call.
+            match unsafe { read_str(v.ptr, v.len) } {
+                Ok(s) => parts.push(s),
+                Err(e) => return e,
+            }
+        }
+        let res = crate::text_cleanup::join(&parts);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
 }
 
 #[cfg(test)]
