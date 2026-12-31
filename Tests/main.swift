@@ -343,6 +343,33 @@ do {
     let longIn = Array(repeating: "um, so I want I want to check the the 5 mm cable, uh, on Tuesday, no, Wednesday.", count: 150).joined(separator: " ")
     let longTidied = TextCleanup.tidy(longIn)
     check(!longTidied.contains(" um") && !longTidied.contains(" uh") && longTidied.contains("5 mm") && !longTidied.contains("the the"), "very long input tidied cleanly")
+
+    // Regression checks from differential review: number backtracking before am/pm/decimal prefixes,
+    // full Unicode case folding, combining marks in repeats, U+200B trimming, consecutive cues, and deep join stack safety.
+    check(TextCleanup.corrections("Order 3, no, 4 amps please.") == "Order 4 amps please.", "number correction before 'amps'")
+    check(TextCleanup.corrections("We had 5, no, 6 Americans.") == "We had 6 Americans.", "number correction before 'Americans'")
+    check(TextCleanup.corrections("I need 2, I mean 3 amplifiers.") == "I need 3 amplifiers.", "number correction before 'amplifiers'")
+    check(TextCleanup.corrections("At 3, no, 4 pmax.") == "At 4 pmax.", "number correction before 'pmax'")
+    check(TextCleanup.corrections("version 3, no, 4.5b") == "Version 4.5b", "number correction backtracks decimal")
+    check(TextCleanup.corrections("meet at 3:15, no, 4:30x") == "Meet at 4:30x", "number correction backtracks time")
+    check(TextCleanup.corrections("3, no, 4 a.m.x") == "4 a.m.x", "number correction backtracks a.m.")
+    check(TextCleanup.corrections("scratch that,delete that. foo") == "Foo", "consecutive clause cues after anchor")
+    check(TextCleanup.tidy("go to cafe cafe\u{301}") == "Go to cafe cafe\u{301}", "decomposed accent prevents repeat collapse")
+    check(TextCleanup.tidy("\u{200b}um yes\u{200b}") == "Um yes", "U+200B trimmed at ends")
+    check(TextCleanup.applyCustomWords("die STRASSE hier", rules: "straße => S") == "die S hier", "full Unicode case fold ß/SS")
+    check(TextCleanup.applyCustomWords("ΟΔΟΣ x", rules: "οδος => S") == "S x", "full Unicode case fold Greek final sigma")
+    // Verify iterative withUTF8Views does not overflow a 512 KB background thread stack with 1,500 chunks.
+    let sem = DispatchSemaphore(value: 0)
+    var joinedCount = 0
+    let bg = Thread {
+        let parts = Array(repeating: "hello", count: 1500)
+        joinedCount = TextCleanup.join(parts).split(separator: " ").count
+        sem.signal()
+    }
+    bg.stackSize = 512 * 1024
+    bg.start()
+    sem.wait()
+    check(joinedCount == 1500, "join handles 1,500 parts on a 512 KB thread stack without overflow: \(joinedCount)")
 } catch {
     check(false, "failed to load TextCleanup parity fixtures: \(error)")
 }

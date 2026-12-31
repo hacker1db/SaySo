@@ -29,5 +29,8 @@ pub mod statistics;
 #[forbid(unsafe_code)]
 pub mod text_cleanup;
 
+#[forbid(unsafe_code)]
+pub(crate) mod unicode;
+
 /// ABI version reported across the C FFI for smoke checks.
 pub const ABI_VERSION: u32 = 1;
