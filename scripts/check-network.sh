@@ -15,11 +15,13 @@ if [[ -n "$gate" ]]; then echo "Networking in Transcriber.swift outside Download
 if [[ -d core ]]; then
   # Every source file of the Rust core and its C bridge, comment lines dropped. `net` and `process` are matched as path
   # segments, so `use std::{net, io}`, `std::os::unix::net` and `process::Command` count too. An `extern` block imports C symbols.
-  rust_pattern='(::|[{,[:space:]])(net|process)(::|[,;}])|TcpStream|UdpSocket|UnixStream|UnixDatagram|ToSocketAddrs|socket|getaddrinfo|posix_spawn|execv|#include[[:space:]]*<(sys/socket|netdb|netinet|spawn)'
-  extern_pattern='extern[[:space:]]+"[^"]+"[[:space:]]*(\{|$)'
+  rust_pattern='std::net|std::process|(::|[{,[:space:]])(net|process)(::|[,;}[:space:]]|$)|TcpStream|TcpListener|UdpSocket|UnixStream|UnixListener|UnixDatagram|ToSocketAddrs|socket|getaddrinfo|posix_spawn|execv|#include[[:space:]]*<(sys/socket|netdb|netinet|spawn)'
+  # `extern {` and `extern "C" {` import symbols; `extern "C" fn` only defines one and is not matched.
+  extern_pattern='extern[[:space:]]*(r?#*"[^"]*"#*[[:space:]]*)?(\{|$)'
+  # Only whole-line `//` comments are dropped: a line that starts with `*` or `/*` can still hold code.
   rust_hits="$( { find core -path core/target -prune -o -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -print0 | xargs -0 grep -nE "$rust_pattern"
                   find core -path core/target -prune -o -type f -name '*.rs' -print0 | xargs -0 grep -nE "$extern_pattern"
-                } | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*)' || true)"
+                } | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)"
   if [[ -n "$rust_hits" ]]; then
     echo "Disallowed networking, process spawning, or extern import block in core/:" >&2
     echo "$rust_hits" >&2

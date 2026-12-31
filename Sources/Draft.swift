@@ -10,12 +10,26 @@ enum Draft {
     static var recoveredURL: URL { folder.appendingPathComponent("recovered-dictation.txt") }
 
     /// Written in Swift, not through the Rust core: this runs on the main queue before every delivery, and Rust's
-    /// `sync_all` is F_FULLFSYNC on macOS (about 6 ms a save). `.atomic` uses a plain fsync (about 0.3 ms).
+    /// `sync_all` is F_FULLFSYNC on macOS (about 6 ms a save). A plain fsync is about 0.3 ms.
+    /// The temporary file is owner-only from creation and never follows a link; launch cleanup in the Rust core removes
+    /// a `.sayso-draft-*.tmp` left by a crash.
     static func save(_ text: String) {
         guard !text.isEmpty else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard (try? Data(text.utf8).write(to: url, options: [.atomic])) != nil else { return }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let temp = folder.appendingPathComponent(".sayso-draft-\(UUID().uuidString).tmp").path
+        let fd = open(temp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        var bytes = Array(text.utf8)
+        var written = 0
+        while written < bytes.count {
+            let n = bytes.withUnsafeBytes { write(fd, $0.baseAddress! + written, bytes.count - written) }
+            if n < 0 { if errno == EINTR { continue }; break }
+            written += n
+        }
+        let ok = written == bytes.count && fsync(fd) == 0
+        close(fd)
+        bytes.removeAll()
+        if !ok || rename(temp, url.path) != 0 { unlink(temp) }
     }
 
     static func clear() {
