@@ -1284,6 +1284,11 @@ pub unsafe extern "C" fn sayso_gesture_reset(gesture: *mut crate::shortcut::TapG
     }
 }
 
+#[no_mangle]
+pub extern "C" fn sayso_stats_saved_seconds(words: i64, seconds: f64) -> f64 {
+    crate::statistics::saved_seconds(words, seconds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -151,6 +151,9 @@ uint8_t sayso_gesture_other_input(SaysoTapGesture *gesture);
 uint8_t sayso_gesture_hold_check(SaysoTapGesture *gesture, double t, bool active);
 void sayso_gesture_reset(SaysoTapGesture *gesture);
 
+/* Statistics */
+double sayso_stats_saved_seconds(int64_t words, double seconds);
+
 #ifdef __cplusplus
 }
 #endif

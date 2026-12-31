@@ -18,6 +18,9 @@ pub mod clarify_guard;
 pub mod shortcut;
 
 #[forbid(unsafe_code)]
+pub mod statistics;
+
+#[forbid(unsafe_code)]
 pub mod text_cleanup;
 
 /// ABI version reported across the C FFI for smoke checks.
