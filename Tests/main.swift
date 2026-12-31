@@ -281,7 +281,6 @@ check(TextCleanup.join(["Then", "I think so."]) == "Then I think so.", "join kee
 check(TextCleanup.join(["", "  One.  ", "", "Two."]) == "One. Two.", "join skips empty chunks")
 check(TextCleanup.customWordsIdempotent("say so => SaySo"), "simple rule is idempotent")
 check(!TextCleanup.customWordsIdempotent("deck => deck slides"), "self-expanding rule is not idempotent")
-check(TextCleanup.regex("a+") === TextCleanup.regex("a+"), "regex compiled once")
 
 // Parity corpus captured against the original Swift implementation (includes emoji, combining marks, RTL, CJK, fillers, repeats, corrections).
 do {
@@ -746,6 +745,27 @@ func runWarmAudioPoolTests() {
     }
 }
 runWarmAudioPoolTests()
+// Parity fixtures captured against the original Swift ClarifyGuard.
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/clarify_guard_parity.json"))
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    for item in json["pieces"] as! [[String: Any]] {
+        let input = item["in"] as! String
+        check(ClarifyGuard.pieces(input) == (item["pieces"] as! [String]), "parity clarify pieces")
+        check(ClarifyGuard.digits(input) == (item["digits"] as! [String]), "parity clarify digits")
+        check(ClarifyGuard.names(input).sorted() == (item["names"] as! [String]), "parity clarify names")
+    }
+    for item in json["verdicts"] as! [[String: Any]] {
+        let reply = item["reply"] as! String
+        let input = item["input"] as! String
+        let expText = item["text"] as? String
+        let expReason = item["reason"] as! String
+        let got = ClarifyGuard.verdict(reply, for: input)
+        check(got.text == expText && got.reason == expReason, "parity clarify verdict(\(reply.prefix(20))): got \(got) expected (\(String(describing: expText)), \(expReason))")
+    }
+} catch {
+    check(false, "failed to load ClarifyGuard parity fixtures: \(error)")
+}
 
 if failures > 0 { print("\(failures) checks failed"); exit(1) }
 // Crash recovery: text left by an earlier run survives anything a new dictation does.

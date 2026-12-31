@@ -88,22 +88,4 @@ enum TextCleanup {
         precondition(rc == SAYSO_OK.rawValue, "sayso_text_join failed with \(rc)")
         return RustCore.takeString(out)
     }
-
-    // Temporary bridge for ClarifyGuard until ClarifyGuard is ported to Rust.
-    private static let cacheLock = NSLock()
-    private static var cache: [String: NSRegularExpression] = [:]
-    private static let never = try! NSRegularExpression(pattern: "(?!)")
-
-    static func regex(_ pattern: String) -> NSRegularExpression {
-        cacheLock.lock(); defer { cacheLock.unlock() }
-        if let re = cache[pattern] { return re }
-        let re = (try? NSRegularExpression(pattern: pattern)) ?? never
-        if cache.count > 512 { cache.removeAll() }
-        cache[pattern] = re
-        return re
-    }
-
-    static func replace(_ s: String, _ pattern: String, _ template: String) -> String {
-        regex(pattern).stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
-    }
 }

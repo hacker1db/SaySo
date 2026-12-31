@@ -99,6 +99,24 @@ int32_t sayso_audio_prepare(const float *samples, size_t samples_len,
                             float *out, size_t out_cap,
                             bool *out_has_speech, size_t *out_len);
 
+/* ClarifyGuard */
+int32_t sayso_clarify_pieces(const uint8_t *text_ptr, size_t text_len,
+                             size_t min_words, size_t max_words, SaysoStrList *out);
+int32_t sayso_clarify_split_sentences(const uint8_t *text_ptr, size_t text_len, SaysoStrList *out);
+int32_t sayso_clarify_words(const uint8_t *text_ptr, size_t text_len, SaysoStrList *out);
+int32_t sayso_clarify_tokens(const uint8_t *text_ptr, size_t text_len, SaysoStrList *out);
+int32_t sayso_clarify_similarity(const uint8_t *a_ptr, size_t a_len,
+                                 const uint8_t *b_ptr, size_t b_len, double *out);
+int32_t sayso_clarify_kept(const SaysoStrView *input_ptr, size_t input_len,
+                           const SaysoStrView *output_ptr, size_t output_len,
+                           uint8_t *out_flags);
+int32_t sayso_clarify_digits(const uint8_t *text_ptr, size_t text_len, SaysoStrList *out);
+int32_t sayso_clarify_names(const uint8_t *text_ptr, size_t text_len, SaysoStrList *out);
+int32_t sayso_clarify_clean(const uint8_t *reply_ptr, size_t reply_len, SaysoBuf *out);
+int32_t sayso_clarify_verdict(const uint8_t *reply_ptr, size_t reply_len,
+                              const uint8_t *input_ptr, size_t input_len,
+                              bool *out_accepted, SaysoBuf *out_text, SaysoBuf *out_reason);
+
 #ifdef __cplusplus
 }
 #endif

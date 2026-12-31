@@ -823,6 +823,305 @@ pub unsafe extern "C" fn sayso_audio_prepare(
     })
 }
 
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_pieces(
+    text_ptr: *const u8,
+    text_len: usize,
+    min_words: usize,
+    max_words: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::pieces(text, min_words, max_words);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_split_sentences(
+    text_ptr: *const u8,
+    text_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::split_sentences(text);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_words(
+    text_ptr: *const u8,
+    text_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::words(text);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_tokens(
+    text_ptr: *const u8,
+    text_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::tokens(text);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `a_ptr`/`a_len` and `b_ptr`/`b_len` must be valid UTF-8; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_similarity(
+    a_ptr: *const u8,
+    a_len: usize,
+    b_ptr: *const u8,
+    b_len: usize,
+    out: *mut f64,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `a_ptr`/`a_len` is valid UTF-8.
+        let a = match unsafe { read_str(a_ptr, a_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `b_ptr`/`b_len` is valid UTF-8.
+        let b = match unsafe { read_str(b_ptr, b_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::clarify_guard::similarity(a, b) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `input_ptr`/`input_len` and `output_ptr`/`output_len` must be valid `SaysoStrView` slices;
+/// `out_flags` must be writable for `input_len` bytes (or null if `input_len == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_kept(
+    input_ptr: *const SaysoStrView,
+    input_len: usize,
+    output_ptr: *const SaysoStrView,
+    output_len: usize,
+    out_flags: *mut u8,
+) -> i32 {
+    guard(|| {
+        if (input_len > 0 && (input_ptr.is_null() || out_flags.is_null()))
+            || (output_len > 0 && output_ptr.is_null())
+        {
+            return SAYSO_ERR_NULL;
+        }
+        let in_views = if input_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees `input_ptr` is valid for `input_len` views.
+            unsafe { std::slice::from_raw_parts(input_ptr, input_len) }
+        };
+        let out_views = if output_len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees `output_ptr` is valid for `output_len` views.
+            unsafe { std::slice::from_raw_parts(output_ptr, output_len) }
+        };
+        let mut ins = Vec::with_capacity(input_len);
+        for v in in_views {
+            // SAFETY: Each view holds valid UTF-8 for this call.
+            match unsafe { read_str(v.ptr, v.len) } {
+                Ok(s) => ins.push(s),
+                Err(e) => return e,
+            }
+        }
+        let mut outs = Vec::with_capacity(output_len);
+        for v in out_views {
+            // SAFETY: Each view holds valid UTF-8 for this call.
+            match unsafe { read_str(v.ptr, v.len) } {
+                Ok(s) => outs.push(s),
+                Err(e) => return e,
+            }
+        }
+        let flags = crate::clarify_guard::kept(&ins, &outs);
+        if input_len > 0 {
+            // SAFETY: `out_flags` was checked non-null and caller guarantees capacity `input_len`.
+            let dst = unsafe { std::slice::from_raw_parts_mut(out_flags, input_len) };
+            for (d, f) in dst.iter_mut().zip(flags) {
+                *d = u8::from(f);
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_digits(
+    text_ptr: *const u8,
+    text_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::digits(text);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `text_ptr`/`text_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_names(
+    text_ptr: *const u8,
+    text_len: usize,
+    out: *mut SaysoStrList,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `text_ptr`/`text_len` is valid UTF-8.
+        let text = match unsafe { read_str(text_ptr, text_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let list = crate::clarify_guard::names(text);
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = SaysoStrList::from_vec(list) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `reply_ptr`/`reply_len` must be valid UTF-8 (or null with len 0); `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_clean(
+    reply_ptr: *const u8,
+    reply_len: usize,
+    out: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees `reply_ptr`/`reply_len` is valid UTF-8.
+        let reply = match unsafe { read_str(reply_ptr, reply_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let res = crate::clarify_guard::clean(reply);
+        // SAFETY: `write_buf` checks `out` for null before writing.
+        unsafe { write_buf(out, res) }
+    })
+}
+
+/// # Safety
+/// `reply_ptr`/`reply_len` and `input_ptr`/`input_len` must be valid UTF-8;
+/// `out_accepted`, `out_text`, and `out_reason` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_clarify_verdict(
+    reply_ptr: *const u8,
+    reply_len: usize,
+    input_ptr: *const u8,
+    input_len: usize,
+    out_accepted: *mut bool,
+    out_text: *mut SaysoBuf,
+    out_reason: *mut SaysoBuf,
+) -> i32 {
+    guard(|| {
+        if out_accepted.is_null() || out_text.is_null() || out_reason.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `reply_ptr`/`reply_len` is valid UTF-8.
+        let reply = match unsafe { read_str(reply_ptr, reply_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `input_ptr`/`input_len` is valid UTF-8.
+        let input = match unsafe { read_str(input_ptr, input_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let (text, reason) = crate::clarify_guard::verdict(reply, input);
+        // SAFETY: All output pointers were checked non-null.
+        unsafe {
+            match text {
+                Some(t) => {
+                    *out_accepted = true;
+                    *out_text = SaysoBuf::from_string(t);
+                }
+                None => {
+                    *out_accepted = false;
+                    *out_text = SaysoBuf::empty();
+                }
+            }
+            *out_reason = SaysoBuf::from_string(reason);
+        }
+        SAYSO_OK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
