@@ -231,6 +231,7 @@ The main source files:
 - `Sources/TextCleanup.swift`: Tidy, spoken corrections and custom words.
 - `Sources/AudioPrep.swift`: high-pass filter, speech detection, silence trimming, level and pause-aligned chunking.
 - `Sources/Clarifier.swift`: Clarify; `Sources/ClarifyGuard.swift`: how its rewrites are split and checked.
+- `Sources/WarmAudioPool.swift`: the pre-prepared audio engine and how engines are released.
 - `Sources/main.swift`: the app.
 - `Sources/UI.swift`: the windows.
 
