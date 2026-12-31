@@ -33,15 +33,6 @@ impl Timings {
     }
 }
 
-/// How ONNX Runtime uses the processor.
-#[derive(Clone, Copy, Debug)]
-pub struct Threads {
-    pub encoder: usize,
-    pub decoder: usize,
-    /// Let worker threads wait in a busy loop between steps. They still sleep once a call is over.
-    pub spin: bool,
-}
-
 /// A loaded model. Loading takes seconds, so the app keeps one for its whole life.
 pub struct Phonon {
     features: Session,
@@ -53,34 +44,37 @@ pub struct Phonon {
 
 impl Phonon {
     /// Loads the model from `folder` with the ONNX Runtime library at `runtime`. The caller has already checked both against
-    /// their pinned hashes (see `model`).
+    /// their pinned hashes (see `model`). `threads` is the number of processor threads to use, best set to the number of
+    /// real cores.
     ///
     /// ONNX Runtime can be set up only once per process, so this works once: after a failure the app has to restart.
-    pub fn load(runtime: &Path, folder: &Path, threads: Threads) -> Result<Phonon, Error> {
+    pub fn load(runtime: &Path, folder: &Path, threads: usize) -> Result<Phonon, Error> {
         // Given a bare name, Windows would search other folders and could load a different ONNX Runtime.
         if !runtime.is_absolute() {
             return Err("the path to ONNX Runtime must be absolute".into());
         }
         let environment = ort::init_from(runtime)?.with_name("sayso").with_telemetry(false).build()?;
-        let spin = if threads.spin { "1" } else { "0" };
         let open = |file: &str, threads: usize| -> Result<Session, Error> {
             let mut builder = Session::builder(&environment)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| e.to_string())?
                 .with_intra_threads(threads)
                 .map_err(|e| e.to_string())?
-                .with_config_entry("session.intra_op.allow_spinning", spin)
+                // Waiting threads sleep, so SaySo uses no processor time between dictations. Spinning was no faster.
+                .with_config_entry("session.intra_op.allow_spinning", "0")
                 .map_err(|e| e.to_string())?
-                // SaySo must use no processor time between dictations.
-                .with_config_entry("session.force_spinning_stop", "1")
+                // Without this, 8-bit sums overflow on processors that lack the VNNI instructions, such as AMD before Zen 4, and
+                // every transcript comes back empty. ONNX Runtime ignores it on processors that have them.
+                .with_config_entry("session.x64quantprecision", "1")
                 .map_err(|e| e.to_string())?;
             Ok(builder.commit_from_file(folder.join(file))?)
         };
         let vocab = std::fs::read_to_string(folder.join(model::VOCAB))?;
         Ok(Phonon {
             features: open(model::FEATURES, 1)?,
-            encoder: open(model::ENCODER, threads.encoder)?,
-            decoder: open(model::DECODER, threads.decoder)?,
+            encoder: open(model::ENCODER, threads)?,
+            // Its steps are small: a second thread cut their time from 186 to 115 ms, and four threads were slower.
+            decoder: open(model::DECODER, threads.min(2))?,
             vocab: Vocab::parse(&vocab).ok_or("vocab.txt is not a Phonon-2 vocabulary")?,
             _environment: environment,
         })

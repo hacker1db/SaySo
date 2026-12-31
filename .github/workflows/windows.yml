@@ -13,6 +13,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engine:
+    # GitHub hands out Intel and AMD machines at random, and they run the model differently. Three jobs make it likely that
+    # both kinds are covered.
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -39,13 +45,12 @@ jobs:
           $clips = 'short', 'typical', 'medium', 'long' | ForEach-Object { "$env:RUNNER_TEMP/clips/$_.wav" }
           $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
           "CPU: $($cpu.Name), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads`n" | Tee-Object report.md
-          $setups = @('1 1 sleep', '2 1 sleep', '2 2 sleep', '2 1 spin', '2 2 spin', '4 1 spin', '4 2 spin', '4 4 spin')
-          foreach ($setup in $setups) {
-            & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" @($setup -split ' ') 15 $clips[1] | Tee-Object report.md -Append
+          foreach ($threads in 1, 2, 4) {
+            & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" $threads 15 $clips[1] | Tee-Object report.md -Append
             if ($LASTEXITCODE -ne 0) { throw 'the benchmark failed' }
           }
           # A wrong decoder or feature graph still runs and prints nonsense, so every clip must come back word for word.
-          $lines = & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" 2 1 sleep 5 @clips
+          $lines = & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" 2 5 @clips
           if ($LASTEXITCODE -ne 0) { throw 'the benchmark failed' }
           $lines | Tee-Object report.md -Append
           Get-Content report.md | Add-Content $env:GITHUB_STEP_SUMMARY
