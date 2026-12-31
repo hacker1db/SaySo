@@ -62,6 +62,43 @@ int32_t sayso_text_custom_rules(const uint8_t *rules_ptr, size_t rules_len, Says
 int32_t sayso_text_custom_words_idempotent(const uint8_t *rules_ptr, size_t rules_len, bool *out);
 int32_t sayso_text_join(const SaysoStrView *parts_ptr, size_t parts_len, SaysoBuf *out);
 
+/* AudioPrep */
+typedef struct SaysoHighPass {
+    float r;
+    float x1;
+    float y1;
+} SaysoHighPass;
+
+typedef struct SaysoAudioOptions {
+    bool enabled;
+    bool trim_silence;
+    bool normalize;
+} SaysoAudioOptions;
+
+int32_t sayso_audio_high_pass_process(SaysoHighPass *state, float *samples, size_t len);
+int32_t sayso_audio_frame_energies(const float *samples, size_t len, float *out, size_t out_cap, size_t *out_len);
+int32_t sayso_audio_speech_threshold(const float *energies, size_t len, bool *out_has, float *out_threshold);
+int32_t sayso_audio_speech_mask(const float *energies, size_t len, size_t hangover, uint8_t *out_mask);
+int32_t sayso_audio_has_speech(const float *energies, size_t len, bool *out);
+int32_t sayso_audio_trim_range(const float *energies, size_t len, size_t sample_count,
+                               bool *out_has, size_t *out_lower, size_t *out_upper);
+int32_t sayso_audio_compact(const float *samples, size_t samples_len,
+                            const uint8_t *mask, size_t mask_len,
+                            float *out, size_t out_cap, size_t *out_len);
+int32_t sayso_audio_plan_cut(const float *energies, size_t len,
+                             double min_seconds, double max_seconds,
+                             bool *out_has, size_t *out_cut);
+int32_t sayso_audio_ends_in_pause(const float *energies, size_t len, size_t frames, bool *out);
+int32_t sayso_audio_normalization_gain(const float *samples, size_t samples_len,
+                                       const float *energies, size_t energies_len,
+                                       float *out_gain);
+int32_t sayso_audio_normalize_in_place(float *samples, size_t len);
+int32_t sayso_audio_prepare(const float *samples, size_t samples_len,
+                            bool has_energies, const float *energies, size_t energies_len,
+                            SaysoAudioOptions options,
+                            float *out, size_t out_cap,
+                            bool *out_has_speech, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

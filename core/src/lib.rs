@@ -9,6 +9,9 @@
 pub mod ffi;
 
 #[forbid(unsafe_code)]
+pub mod audio_prep;
+
+#[forbid(unsafe_code)]
 pub mod text_cleanup;
 
 /// ABI version reported across the C FFI for smoke checks.

@@ -409,6 +409,82 @@ if let cut = AudioPrep.planCut(AudioPrep.frameEnergies(tone(31)), minSeconds: 12
 check(AudioPrep.planCut(AudioPrep.frameEnergies(noise(13)), minSeconds: 12, maxSeconds: 30) != nil, "silence is cut right away")
 check(AudioPrep.endsInPause(AudioPrep.frameEnergies(tone(2) + noise(0.5))) && !AudioPrep.endsInPause(AudioPrep.frameEnergies(noise(0.5) + tone(2))), "pause at the end")
 
+// Parity fixtures captured against the original Swift AudioPrep across 20 synthetic clips.
+do {
+    var pSeed: UInt32 = 12345
+    func pNoise(_ seconds: Double, _ amp: Float = 0.0005) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { _ in
+            pSeed = pSeed &* 1_664_525 &+ 1_013_904_223
+            return (Float(pSeed >> 8) / Float(1 << 24) * 2 - 1) * amp
+        }
+    }
+    func pTone(_ seconds: Double, _ amp: Float = 0.1, _ hz: Float = 300) -> [Float] {
+        let base = pNoise(seconds)
+        return base.indices.map { base[$0] + amp * sin(2 * .pi * hz * Float($0) / 16_000) }
+    }
+    let pClick = [Float](repeating: 0.3, count: 960)
+    let parityClips: [(String, [Float])] = [
+        ("empty", []),
+        ("subframe", [0.1, -0.1, 0.2]),
+        ("silence_3s", pNoise(3)),
+        ("click_only", pNoise(1) + pClick + pNoise(1)),
+        ("clip_full", pNoise(1) + pTone(1) + pNoise(1.5) + pTone(1) + pNoise(1) + pClick + pNoise(0.2)),
+        ("speech_click_soon", pNoise(0.5) + pTone(1) + pNoise(0.5) + pClick + pNoise(0.1)),
+        ("gappy", pTone(1) + pNoise(2) + pTone(1)),
+        ("short_gap", pTone(1) + pNoise(0.5) + pTone(1)),
+        ("dc_offset", pTone(2).map { $0 + 0.2 }),
+        ("quiet_0015", pTone(1, 0.015)),
+        ("near_silent_0005", pTone(1, 0.005)),
+        ("quiet_005", pTone(1, 0.05)),
+        ("loud_05", pTone(1, 0.5)),
+        ("clip_09", pTone(1, 0.9)),
+        ("leveled_combo", pNoise(1) + pTone(1, 0.02)),
+        ("talk_pause_14s", pTone(14) + pNoise(0.6) + pTone(6)),
+        ("talk_nopause_31s", pTone(31)),
+        ("silence_13s", pNoise(13)),
+        ("end_pause", pTone(2) + pNoise(0.5)),
+        ("end_speech", pNoise(0.5) + pTone(2)),
+    ]
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/audio_prep_parity.json"))
+    let rows = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+    check(rows.count == parityClips.count, "audio parity fixture count")
+    for (row, (name, clip)) in zip(rows, parityClips) {
+        check(row["name"] as? String == name, "audio parity name \(name)")
+        let e = AudioPrep.frameEnergies(clip)
+        check(e.count == (row["frames"] as! Int), "audio parity frames \(name)")
+        check(AudioPrep.hasSpeech(e) == (row["hasSpeech"] as! Bool), "audio parity hasSpeech \(name)")
+        let th = AudioPrep.speechThreshold(e)
+        if let expTh = row["threshold"] as? Double {
+            check(th != nil && abs(Double(th!) - expTh) < 1e-5, "audio parity threshold \(name)")
+        } else {
+            check(th == nil, "audio parity threshold nil \(name)")
+        }
+        let tr = AudioPrep.trimRange(e, count: clip.count)
+        if let lo = row["trimLower"] as? Int, let hi = row["trimUpper"] as? Int {
+            check(tr == lo..<hi, "audio parity trim \(name)")
+        } else {
+            check(tr == nil, "audio parity trim nil \(name)")
+        }
+        let cut = AudioPrep.planCut(e, minSeconds: 12, maxSeconds: 30)
+        if let expCut = row["planCut"] as? Int {
+            check(cut == expCut, "audio parity planCut \(name)")
+        } else {
+            check(cut == nil, "audio parity planCut nil \(name)")
+        }
+        check(AudioPrep.endsInPause(e) == (row["endsInPause"] as! Bool), "audio parity endsInPause \(name)")
+        let g = AudioPrep.normalizationGain(clip[...], energies: e)
+        check(abs(Double(g) - (row["gain"] as! Double)) < 1e-4, "audio parity gain \(name)")
+        let p = AudioPrep.prepare(clip[...], energies: e, options: AudioPrep.Options())
+        if let expLen = row["preparedCount"] as? Int {
+            check(p?.count == expLen, "audio parity preparedCount \(name)")
+        } else {
+            check(p == nil, "audio parity prepared nil \(name)")
+        }
+    }
+} catch {
+    check(false, "failed to load AudioPrep parity fixtures: \(error)")
+}
+
 // MARK: Clarify checks
 let spoken = "so I think we should we should move the meeting to Thursday because Sarah is out"
 check(ClarifyGuard.accept("I think we should move the meeting to Thursday because Sarah is out.", for: spoken) != nil, "clean rewrite accepted")

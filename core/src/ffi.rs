@@ -386,6 +386,443 @@ pub unsafe extern "C" fn sayso_text_join(
     })
 }
 
+/// Safety: caller must pass either `(null, 0)` or a valid readable range of `len` `f32` values.
+unsafe fn read_f32s<'a>(ptr: *const f32, len: usize) -> Result<&'a [f32], i32> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err(SAYSO_ERR_NULL);
+    }
+    // SAFETY: Caller guarantees `ptr` is aligned and valid for `len` floats for this call.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Safety: caller must pass either `(null, 0)` or a valid writable range of `len` `f32` values.
+unsafe fn read_f32s_mut<'a>(ptr: *mut f32, len: usize) -> Result<&'a mut [f32], i32> {
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    if ptr.is_null() {
+        return Err(SAYSO_ERR_NULL);
+    }
+    // SAFETY: Caller guarantees `ptr` is aligned and exclusively writable for `len` floats for this call.
+    Ok(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
+}
+
+/// C-compatible options mirror of `audio_prep::Options`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct SaysoAudioOptions {
+    pub enabled: bool,
+    pub trim_silence: bool,
+    pub normalize: bool,
+}
+
+/// # Safety
+/// `state` must be valid for reading/writing `HighPass`; `samples`/`len` must be writable floats (or null with len 0).
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_high_pass_process(
+    state: *mut crate::audio_prep::HighPass,
+    samples: *mut f32,
+    len: usize,
+) -> i32 {
+    guard(|| {
+        if state.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `samples` is exclusively writable for `len` floats.
+        let slice = match unsafe { read_f32s_mut(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `state` was checked non-null and is exclusively borrowed for this call.
+        unsafe { (*state).process(slice) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be readable floats; `out`/`out_cap` must be writable for at least `len / 480` floats; `out_len` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_frame_energies(
+    samples: *const f32,
+    len: usize,
+    out: *mut f32,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_len.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `samples` is readable for `len` floats.
+        let src = match unsafe { read_f32s(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `out` is writable for `out_cap` floats.
+        let dst = match unsafe { read_f32s_mut(out, out_cap) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let written = crate::audio_prep::frame_energies_into(src, dst);
+        // SAFETY: `out_len` was checked non-null.
+        unsafe { *out_len = written };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out_has` and `out_threshold` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_speech_threshold(
+    energies: *const f32,
+    len: usize,
+    out_has: *mut bool,
+    out_threshold: *mut f32,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_threshold.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::audio_prep::speech_threshold(e) {
+            Some(t) => {
+                // SAFETY: `out_has` and `out_threshold` were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_threshold = t;
+                }
+            }
+            None => {
+                // SAFETY: `out_has` and `out_threshold` were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_threshold = 0.0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out_mask` must be writable for `len` bytes (or null if `len == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_speech_mask(
+    energies: *const f32,
+    len: usize,
+    hangover: usize,
+    out_mask: *mut u8,
+) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        if len > 0 && out_mask.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        let mask = crate::audio_prep::speech_mask_bytes(e, hangover);
+        if len > 0 {
+            // SAFETY: Caller guarantees `out_mask` is writable for `len` bytes.
+            let dst = unsafe { std::slice::from_raw_parts_mut(out_mask, len) };
+            dst.copy_from_slice(&mask);
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_has_speech(
+    energies: *const f32,
+    len: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::audio_prep::has_speech(e) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out_has`, `out_lower`, `out_upper` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_trim_range(
+    energies: *const f32,
+    len: usize,
+    sample_count: usize,
+    out_has: *mut bool,
+    out_lower: *mut usize,
+    out_upper: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_lower.is_null() || out_upper.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::audio_prep::trim_range(e, sample_count) {
+            Some((lo, hi)) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_lower = lo;
+                    *out_upper = hi;
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_lower = 0;
+                    *out_upper = 0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`samples_len`, `mask`/`mask_len` must be readable; `out`/`out_cap` must be writable (`out_cap >= samples_len`); `out_len` writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_compact(
+    samples: *const f32,
+    samples_len: usize,
+    mask: *const u8,
+    mask_len: usize,
+    out: *mut f32,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_len.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        if out_cap < samples_len {
+            return SAYSO_ERR_INVALID_ARG;
+        }
+        // SAFETY: Caller guarantees `samples`, `mask`, and `out` match their lengths.
+        let src = match unsafe { read_f32s(samples, samples_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `mask` is readable for `mask_len` bytes.
+        let m = match unsafe { read_bytes(mask, mask_len) } {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `out` is writable for `out_cap` floats.
+        let dst = match unsafe { read_f32s_mut(out, out_cap) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let written = crate::audio_prep::compact_into(src, m, dst);
+        // SAFETY: `out_len` was checked non-null.
+        unsafe { *out_len = written };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out_has` and `out_cut` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_plan_cut(
+    energies: *const f32,
+    len: usize,
+    min_seconds: f64,
+    max_seconds: f64,
+    out_has: *mut bool,
+    out_cut: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_cut.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::audio_prep::plan_cut(e, min_seconds, max_seconds) {
+            Some(cut) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_cut = cut;
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_cut = 0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `energies`/`len` must be readable floats; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_ends_in_pause(
+    energies: *const f32,
+    len: usize,
+    frames: usize,
+    out: *mut bool,
+) -> i32 {
+    guard(|| {
+        if out.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `energies` is readable for `len` floats.
+        let e = match unsafe { read_f32s(energies, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = crate::audio_prep::ends_in_pause(e, frames) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`samples_len` and `energies`/`energies_len` must be readable floats; `out_gain` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_normalization_gain(
+    samples: *const f32,
+    samples_len: usize,
+    energies: *const f32,
+    energies_len: usize,
+    out_gain: *mut f32,
+) -> i32 {
+    guard(|| {
+        if out_gain.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        // SAFETY: Caller guarantees `samples` is readable for `samples_len` floats.
+        let src = match unsafe { read_f32s(samples, samples_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: Caller guarantees `energies` is readable for `energies_len` floats.
+        let e = match unsafe { read_f32s(energies, energies_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        // SAFETY: `out_gain` was checked non-null.
+        unsafe { *out_gain = crate::audio_prep::normalization_gain(src, e) };
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`len` must be exclusively writable floats (or null with len 0).
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_normalize_in_place(samples: *mut f32, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: Caller guarantees `samples` is exclusively writable for `len` floats.
+        let buf = match unsafe { read_f32s_mut(samples, len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let energies = crate::audio_prep::frame_energies(buf);
+        let gain = crate::audio_prep::normalization_gain(buf, &energies);
+        crate::audio_prep::apply_gain_in_place(buf, gain);
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `samples`/`samples_len` must be readable; if `has_energies` is true, `energies`/`energies_len` must be readable;
+/// `out`/`out_cap` must be writable (`out_cap >= samples_len`); `out_has_speech` and `out_len` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_audio_prepare(
+    samples: *const f32,
+    samples_len: usize,
+    has_energies: bool,
+    energies: *const f32,
+    energies_len: usize,
+    options: SaysoAudioOptions,
+    out: *mut f32,
+    out_cap: usize,
+    out_has_speech: *mut bool,
+    out_len: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_has_speech.is_null() || out_len.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        if out_cap < samples_len {
+            return SAYSO_ERR_INVALID_ARG;
+        }
+        // SAFETY: Caller guarantees `samples` is readable for `samples_len` floats.
+        let src = match unsafe { read_f32s(samples, samples_len) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let known = if has_energies {
+            // SAFETY: Caller guarantees `energies` is readable for `energies_len` floats when `has_energies` is true.
+            match unsafe { read_f32s(energies, energies_len) } {
+                Ok(e) => Some(e),
+                Err(e) => return e,
+            }
+        } else {
+            None
+        };
+        // SAFETY: Caller guarantees `out` is writable for `out_cap` floats.
+        let dst = match unsafe { read_f32s_mut(out, out_cap) } {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let opts = crate::audio_prep::Options {
+            enabled: options.enabled,
+            trim_silence: options.trim_silence,
+            normalize: options.normalize,
+        };
+        match crate::audio_prep::prepare_into(src, known, opts, dst) {
+            Some(w) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has_speech = true;
+                    *out_len = w;
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has_speech = false;
+                    *out_len = 0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
