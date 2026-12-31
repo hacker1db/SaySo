@@ -1,0 +1,376 @@
+{
+  "pieces" : [
+    {
+      "digits" : [
+
+      ],
+      "in" : "",
+      "names" : [
+
+      ],
+      "pieces" : [
+
+      ]
+    },
+    {
+      "digits" : [
+
+      ],
+      "in" : "   ",
+      "names" : [
+
+      ],
+      "pieces" : [
+
+      ]
+    },
+    {
+      "digits" : [
+
+      ],
+      "in" : "Short text here.",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "Short text here."
+      ]
+    },
+    {
+      "digits" : [
+
+      ],
+      "in" : "One! Two? Three.\" Four.) Five...",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "One! Two? Three.\" Four.) Five..."
+      ]
+    },
+    {
+      "digits" : [
+
+      ],
+      "in" : "...leading dots. Next sentence!",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "leading dots. Next sentence!"
+      ]
+    },
+    {
+      "digits" : [
+        "1",
+        "10",
+        "11",
+        "12",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "in" : "This is sentence number 1 of the test text. This is sentence number 2 of the test text. This is sentence number 3 of the test text. This is sentence number 4 of the test text. This is sentence number 5 of the test text. This is sentence number 6 of the test text. This is sentence number 7 of the test text. This is sentence number 8 of the test text. This is sentence number 9 of the test text. This is sentence number 10 of the test text. This is sentence number 11 of the test text. This is sentence number 12 of the test text.",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "This is sentence number 1 of the test text. This is sentence number 2 of the test text. This is sentence number 3 of the test text. This is sentence number 4 of the test text.",
+        "This is sentence number 5 of the test text. This is sentence number 6 of the test text. This is sentence number 7 of the test text. This is sentence number 8 of the test text.",
+        "This is sentence number 9 of the test text. This is sentence number 10 of the test text. This is sentence number 11 of the test text. This is sentence number 12 of the test text."
+      ]
+    },
+    {
+      "digits" : [
+
+      ],
+      "in" : "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+        "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+        "word word word word word word word word word word"
+      ]
+    },
+    {
+      "digits" : [
+        "1",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "2",
+        "20",
+        "21",
+        "22",
+        "23",
+        "24",
+        "25",
+        "26",
+        "27",
+        "28",
+        "29",
+        "3",
+        "30",
+        "31",
+        "32",
+        "33",
+        "34",
+        "35",
+        "36",
+        "37",
+        "38",
+        "39",
+        "4",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "5",
+        "50",
+        "51",
+        "52",
+        "53",
+        "54",
+        "55",
+        "56",
+        "57",
+        "58",
+        "59",
+        "6",
+        "60",
+        "7",
+        "8",
+        "9"
+      ],
+      "in" : "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10, word11 word12 word13 word14 word15 word16 word17 word18 word19 word20, word21 word22 word23 word24 word25 word26 word27 word28 word29 word30, word31 word32 word33 word34 word35 word36 word37 word38 word39 word40, word41 word42 word43 word44 word45 word46 word47 word48 word49 word50, word51 word52 word53 word54 word55 word56 word57 word58 word59 word60,",
+      "names" : [
+
+      ],
+      "pieces" : [
+        "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10, word11 word12 word13 word14 word15 word16 word17 word18 word19 word20, word21 word22 word23 word24 word25 word26 word27 word28 word29 word30, word31 word32 word33 word34 word35 word36 word37 word38 word39 word40,",
+        "word41 word42 word43 word44 word45 word46 word47 word48 word49 word50, word51 word52 word53 word54 word55 word56 word57 word58 word59 word60,"
+      ]
+    },
+    {
+      "digits" : [
+        "1000"
+      ],
+      "in" : "🎉 Hello Sarah! مرحبا 1,000 عالم. école café.",
+      "names" : [
+        "Hello",
+        "Sarah"
+      ],
+      "pieces" : [
+        "🎉 Hello Sarah! مرحبا 1,000 عالم. école café."
+      ]
+    }
+  ],
+  "verdicts" : [
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "ok",
+      "reply" : "I think we should move the meeting to Thursday because Sarah is out.",
+      "text" : "I think we should move the meeting to Thursday because Sarah is out."
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "ok",
+      "reply" : "<dictation>I think we should move the meeting to Thursday because Sarah is out.<\/dictation>",
+      "text" : "I think we should move the meeting to Thursday because Sarah is out."
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "ok",
+      "reply" : "“I think we should move the meeting to Thursday because Sarah is out.”",
+      "text" : "I think we should move the meeting to Thursday because Sarah is out."
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "assistant preamble",
+      "reply" : "Sure! I think we should move the meeting to Thursday because Sarah is out.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 5 words",
+      "reply" : "Certainly, here is the text.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 5 words",
+      "reply" : "Here’s the rewritten text: hello.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 4 words",
+      "reply" : "Okay, here is it.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 6 words",
+      "reply" : "I'm sorry, I cannot do that.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 5 words",
+      "reply" : "I apologize for the confusion.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 5 words",
+      "reply" : "I apologise for the confusion.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "assistant preamble",
+      "reply" : "As an AI, I think we should move the meeting to Thursday because Sarah is out.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "kept 69% of the words",
+      "reply" : "Surely we should move the meeting to Thursday because Sarah is out.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "dropped a name",
+      "reply" : "I think we should move the meeting to Thursday because she is out.",
+      "text" : null
+    },
+    {
+      "input" : "send 3 copies by 5 today",
+      "reason" : "numbers changed",
+      "reply" : "Send three copies by five today.",
+      "text" : null
+    },
+    {
+      "input" : "send 3 copies by 5 today",
+      "reason" : "numbers changed",
+      "reply" : "Send 3 copies by 6 today.",
+      "text" : null
+    },
+    {
+      "input" : "send 3 copies by 5 today",
+      "reason" : "ok",
+      "reply" : "Send 3 copies by 5 today.",
+      "text" : "Send 3 copies by 5 today."
+    },
+    {
+      "input" : "send 1,000 copies",
+      "reason" : "kept 67% of the words",
+      "reply" : "Send 1000 copies.",
+      "text" : null
+    },
+    {
+      "input" : "send 1000 copies",
+      "reason" : "kept 67% of the words",
+      "reply" : "Send 1,000 copies.",
+      "text" : null
+    },
+    {
+      "input" : "we we talked about the budget and the hiring for next year",
+      "reason" : "similarity 0.18",
+      "reply" : "The team needs a new plan for the quarter ahead.",
+      "text" : null
+    },
+    {
+      "input" : "so I think we should we should move the meeting to Thursday because Sarah is out",
+      "reason" : "length 16 -> 0 words",
+      "reply" : "",
+      "text" : null
+    },
+    {
+      "input" : "sure I can help",
+      "reason" : "ok",
+      "reply" : "Sure, I can help.",
+      "text" : "Sure, I can help."
+    },
+    {
+      "input" : "Here is a longer note about the quarterly plan. We need to hire two engineers and one designer before March.",
+      "reason" : "dropped 9 words in a row",
+      "reply" : "We need to hire two engineers and one designer before March.",
+      "text" : null
+    },
+    {
+      "input" : "Here is a longer note about the quarterly plan. We need to hire two engineers and one designer before March.",
+      "reason" : "ok",
+      "reply" : "Here is a longer note about the quarterly plan. We need to hire two engineers and a designer before March.",
+      "text" : "Here is a longer note about the quarterly plan. We need to hire two engineers and a designer before March."
+    },
+    {
+      "input" : "Then Sarah called. Bob said I'm here with Acme’s team.",
+      "reason" : "ok",
+      "reply" : "Then Sarah called. Bob said I'm here with Acme's team.",
+      "text" : "Then Sarah called. Bob said I'm here with Acme's team."
+    },
+    {
+      "input" : "Then Sarah called. Bob said I'm here with Acme's team.",
+      "reason" : "ok",
+      "reply" : "Then Sarah called. Bob said I'm here with Acme.",
+      "text" : "Then Sarah called. Bob said I'm here with Acme."
+    },
+    {
+      "input" : "we met 🎉 Sarah in Café with 1234 items",
+      "reason" : "ok",
+      "reply" : "We met 🎉 Sarah in Café with 1,234 items.",
+      "text" : "We met 🎉 Sarah in Café with 1,234 items."
+    },
+    {
+      "input" : "مرحبا Sarah 42",
+      "reason" : "ok",
+      "reply" : "مرحبا Sarah 42",
+      "text" : "مرحبا Sarah 42"
+    },
+    {
+      "input" : "one two three four five six seven eight nine ten eleven twelve",
+      "reason" : "length 12 -> 1 words",
+      "reply" : "Short.",
+      "text" : null
+    },
+    {
+      "input" : "one two three",
+      "reason" : "length 3 -> 15 words",
+      "reply" : "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen",
+      "text" : null
+    },
+    {
+      "input" : "a b c d e f g h i j",
+      "reason" : "ok",
+      "reply" : "a b c d e f g h i j",
+      "text" : "a b c d e f g h i j"
+    },
+    {
+      "input" : "a b c d e f g h i j k l",
+      "reason" : "kept 58% of the words",
+      "reply" : "a b c d e f g",
+      "text" : null
+    }
+  ]
+}

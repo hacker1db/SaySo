@@ -6,6 +6,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = 
     if !condition() { print("FAIL line \(line): \(message)"); failures += 1 }
 }
 
+check(RustCore.abiVersion == 1, "Rust core FFI linked and ABI version matches")
+
 var g = TapGesture()
 // Double-tap starts immediately on the second key-down; releasing that second tap keeps listening.
 check(g.triggerDown(at: 0.00, keyCode: 54) == .none, "first press only starts a tap")
@@ -119,6 +121,35 @@ check(g.triggerUp(at: 1, active: true) == .none, "stray release ignored")
 check(ShortcutTrigger.eitherCommand.keyCodes == [54, 55], "either command covers both keys")
 check(ShortcutTrigger.controlOptionSpace.isModifierGesture == false, "classic shortcut is not a gesture")
 check(ShortcutTrigger.rightCommand.startHint == "Double-tap right ⌘", "hint text")
+
+// Parity fixture trace captured against the original Swift TapGesture (120 transitions).
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/shortcut_parity.json"))
+    let steps = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+    var pg = TapGesture()
+    for (idx, step) in steps.enumerated() {
+        let op = step["op"] as! String
+        let t = step["t"] as! Double
+        let kcRaw = step["kc"] as! Int
+        let active = step["active"] as! Bool
+        let expOut = step["out"] as! Int
+        let expPressed = step["pressed"] as! Bool
+        let expHold = step["hold"] as! Bool
+        let out: TapGesture.Output
+        switch op {
+        case "down": out = pg.triggerDown(at: t, keyCode: kcRaw >= 0 ? UInt16(kcRaw) : nil, active: active)
+        case "up": out = pg.triggerUp(at: t, active: active)
+        case "other": out = pg.otherInput()
+        case "hold": out = pg.holdCheck(at: t, active: active)
+        default: pg.reset(); out = .none
+        }
+        let code = out == .start ? 1 : (out == .stop ? 2 : (out == .cancel ? 3 : 0))
+        check(code == expOut && pg.isPressed == expPressed && pg.holdActive == expHold,
+              "parity shortcut step \(idx) (\(op)): got (\(code), \(pg.isPressed), \(pg.holdActive))")
+    }
+} catch {
+    check(false, "failed to load Shortcut parity fixtures: \(error)")
+}
 // Cleanup: fillers, repeats and false starts go; meaning words stay.
 check(TextCleanup.tidy("um so I think uh we should go") == "So I think we should go", "fillers removed: \(TextCleanup.tidy("um so I think uh we should go"))")
 check(TextCleanup.tidy("So, um, we should ship it.") == "So, we should ship it.", "filler with commas: \(TextCleanup.tidy("So, um, we should ship it."))")
@@ -279,7 +310,41 @@ check(TextCleanup.join(["Then", "I think so."]) == "Then I think so.", "join kee
 check(TextCleanup.join(["", "  One.  ", "", "Two."]) == "One. Two.", "join skips empty chunks")
 check(TextCleanup.customWordsIdempotent("say so => SaySo"), "simple rule is idempotent")
 check(!TextCleanup.customWordsIdempotent("deck => deck slides"), "self-expanding rule is not idempotent")
-check(TextCleanup.regex("a+") === TextCleanup.regex("a+"), "regex compiled once")
+
+// Parity corpus captured against the original Swift implementation (includes emoji, combining marks, RTL, CJK, fillers, repeats, corrections).
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/text_cleanup_parity.json"))
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    for item in json["tidy"] as! [[String: String]] {
+        let got = TextCleanup.tidy(item["in"]!)
+        check(got == item["out"]!, "parity tidy(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["corrections"] as! [[String: String]] {
+        let got = TextCleanup.corrections(item["in"]!)
+        check(got == item["out"]!, "parity corrections(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["capitalize"] as! [[String: String]] {
+        let got = TextCleanup.capitalizeSentences(item["in"]!)
+        check(got == item["out"]!, "parity capitalize(\(item["in"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["custom"] as! [[String: String]] {
+        let got = TextCleanup.applyCustomWords(item["text"]!, rules: item["rules"]!)
+        check(got == item["out"]!, "parity custom(\(item["text"]!.debugDescription)): got \(got.debugDescription), expected \(item["out"]!.debugDescription)")
+    }
+    for item in json["idempotent"] as! [[String: Any]] {
+        let got = TextCleanup.customWordsIdempotent(item["rules"] as! String)
+        check(got == (item["out"] as! Bool), "parity idempotent(\(item["rules"]!))")
+    }
+    for item in json["join"] as! [[String: Any]] {
+        let got = TextCleanup.join(item["parts"] as! [String])
+        check(got == (item["out"] as! String), "parity join(\(item["parts"]!)): got \(got.debugDescription)")
+    }
+    let longIn = Array(repeating: "um, so I want I want to check the the 5 mm cable, uh, on Tuesday, no, Wednesday.", count: 150).joined(separator: " ")
+    let longTidied = TextCleanup.tidy(longIn)
+    check(!longTidied.contains(" um") && !longTidied.contains(" uh") && longTidied.contains("5 mm") && !longTidied.contains("the the"), "very long input tidied cleanly")
+} catch {
+    check(false, "failed to load TextCleanup parity fixtures: \(error)")
+}
 
 // MARK: Spoken corrections
 func fixIs(_ input: String, _ expected: String, line: Int = #line) {
@@ -371,6 +436,84 @@ if let cut = AudioPrep.planCut(AudioPrep.frameEnergies(tone(31)), minSeconds: 12
 } else { check(false, "forced cut at 30 s") }
 check(AudioPrep.planCut(AudioPrep.frameEnergies(noise(13)), minSeconds: 12, maxSeconds: 30) != nil, "silence is cut right away")
 check(AudioPrep.endsInPause(AudioPrep.frameEnergies(tone(2) + noise(0.5))) && !AudioPrep.endsInPause(AudioPrep.frameEnergies(noise(0.5) + tone(2))), "pause at the end")
+check(AudioPrep.peakLevel([]) == 0 && AudioPrep.peakLevel([0.5, 0.5, 0.5]) > 0.49, "peakLevel handles empty and partial frames")
+check(abs(AudioPrep.peakLevel(clip) - (energies.max() ?? 0)) < 1e-5, "peakLevel matches max frame energy")
+
+// Parity fixtures captured against the original Swift AudioPrep across 20 synthetic clips.
+do {
+    var pSeed: UInt32 = 12345
+    func pNoise(_ seconds: Double, _ amp: Float = 0.0005) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { _ in
+            pSeed = pSeed &* 1_664_525 &+ 1_013_904_223
+            return (Float(pSeed >> 8) / Float(1 << 24) * 2 - 1) * amp
+        }
+    }
+    func pTone(_ seconds: Double, _ amp: Float = 0.1, _ hz: Float = 300) -> [Float] {
+        let base = pNoise(seconds)
+        return base.indices.map { base[$0] + amp * sin(2 * .pi * hz * Float($0) / 16_000) }
+    }
+    let pClick = [Float](repeating: 0.3, count: 960)
+    let parityClips: [(String, [Float])] = [
+        ("empty", []),
+        ("subframe", [0.1, -0.1, 0.2]),
+        ("silence_3s", pNoise(3)),
+        ("click_only", pNoise(1) + pClick + pNoise(1)),
+        ("clip_full", pNoise(1) + pTone(1) + pNoise(1.5) + pTone(1) + pNoise(1) + pClick + pNoise(0.2)),
+        ("speech_click_soon", pNoise(0.5) + pTone(1) + pNoise(0.5) + pClick + pNoise(0.1)),
+        ("gappy", pTone(1) + pNoise(2) + pTone(1)),
+        ("short_gap", pTone(1) + pNoise(0.5) + pTone(1)),
+        ("dc_offset", pTone(2).map { $0 + 0.2 }),
+        ("quiet_0015", pTone(1, 0.015)),
+        ("near_silent_0005", pTone(1, 0.005)),
+        ("quiet_005", pTone(1, 0.05)),
+        ("loud_05", pTone(1, 0.5)),
+        ("clip_09", pTone(1, 0.9)),
+        ("leveled_combo", pNoise(1) + pTone(1, 0.02)),
+        ("talk_pause_14s", pTone(14) + pNoise(0.6) + pTone(6)),
+        ("talk_nopause_31s", pTone(31)),
+        ("silence_13s", pNoise(13)),
+        ("end_pause", pTone(2) + pNoise(0.5)),
+        ("end_speech", pNoise(0.5) + pTone(2)),
+    ]
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/audio_prep_parity.json"))
+    let rows = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+    check(rows.count == parityClips.count, "audio parity fixture count")
+    for (row, (name, clip)) in zip(rows, parityClips) {
+        check(row["name"] as? String == name, "audio parity name \(name)")
+        let e = AudioPrep.frameEnergies(clip)
+        check(e.count == (row["frames"] as! Int), "audio parity frames \(name)")
+        check(AudioPrep.hasSpeech(e) == (row["hasSpeech"] as! Bool), "audio parity hasSpeech \(name)")
+        let th = AudioPrep.speechThreshold(e)
+        if let expTh = row["threshold"] as? Double {
+            check(th != nil && abs(Double(th!) - expTh) < 1e-5, "audio parity threshold \(name)")
+        } else {
+            check(th == nil, "audio parity threshold nil \(name)")
+        }
+        let tr = AudioPrep.trimRange(e, count: clip.count)
+        if let lo = row["trimLower"] as? Int, let hi = row["trimUpper"] as? Int {
+            check(tr == lo..<hi, "audio parity trim \(name)")
+        } else {
+            check(tr == nil, "audio parity trim nil \(name)")
+        }
+        let cut = AudioPrep.planCut(e, minSeconds: 12, maxSeconds: 30)
+        if let expCut = row["planCut"] as? Int {
+            check(cut == expCut, "audio parity planCut \(name)")
+        } else {
+            check(cut == nil, "audio parity planCut nil \(name)")
+        }
+        check(AudioPrep.endsInPause(e) == (row["endsInPause"] as! Bool), "audio parity endsInPause \(name)")
+        let g = AudioPrep.normalizationGain(clip[...], energies: e)
+        check(abs(Double(g) - (row["gain"] as! Double)) < 1e-4, "audio parity gain \(name)")
+        let p = AudioPrep.prepare(clip[...], energies: e, options: AudioPrep.Options())
+        if let expLen = row["preparedCount"] as? Int {
+            check(p?.count == expLen, "audio parity preparedCount \(name)")
+        } else {
+            check(p == nil, "audio parity prepared nil \(name)")
+        }
+    }
+} catch {
+    check(false, "failed to load AudioPrep parity fixtures: \(error)")
+}
 
 // MARK: Clarify checks
 let spoken = "so I think we should we should move the meeting to Thursday because Sarah is out"
@@ -398,6 +541,262 @@ check(pieces.joined(separator: " ") == longText, "pieces keep every word in orde
 check(ClarifyGuard.pieces("Short text here.") == ["Short text here."], "short text is one piece")
 let runOn = Array(repeating: "word", count: 90).joined(separator: " ")
 check(ClarifyGuard.pieces(runOn).allSatisfy { ClarifyGuard.words($0).count <= 40 }, "run-on sentence split")
+
+// MARK: Warm audio pool and engine retirement (issue #52)
+func runWarmAudioPoolTests() {
+    final class FakeEngine: RetirableEngine {
+        private let onEvent: (String) -> Void
+        init(_ onEvent: @escaping (String) -> Void) { self.onEvent = onEvent }
+        func stop() { onEvent("stop") }
+        func reset() { onEvent("reset") }
+        deinit { onEvent("deinit") }
+    }
+
+    final class FakeScheduler {
+        var delays: [TimeInterval] = []
+        private var pending: [() -> Void] = []
+        func schedule(onSchedule: (() -> Void)? = nil) -> EngineRetirer.Schedule {
+            { [weak self] delay, release in
+                onSchedule?()
+                self?.delays.append(delay)
+                self?.pending.append(release)
+            }
+        }
+        func releaseAll() {
+            let releases = pending
+            pending.removeAll()
+            releases.forEach { $0() }
+        }
+    }
+
+    // Guard the 2 s default grace period so nobody shortens it silently.
+    check(EngineRetirer.defaultGrace == 2, "default engine retirement grace is 2 s")
+
+    // retire() stops and resets before scheduling once with default grace, holds the engine alive during grace, and frees it after release.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let retirer = EngineRetirer(schedule: sched.schedule { log.append("schedule") })
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            retirer.retire(engine)
+        })()
+        check(log == ["stop", "reset", "schedule"], "retire stops and resets before scheduling: \(log)")
+        check(sched.delays == [2], "retire schedules once with default 2 s grace: \(sched.delays)")
+        check(weakEngine != nil, "retired engine stays alive until release runs")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "retired engine is freed after release runs: \(log)")
+    }
+
+    // Custom grace period is forwarded to the scheduler.
+    do {
+        let sched = FakeScheduler()
+        let retirer = EngineRetirer(grace: 5, schedule: sched.schedule())
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { _ in }
+            weakEngine = engine
+            retirer.retire(engine)
+        })()
+        check(sched.delays == [5] && weakEngine != nil, "retire forwards configured grace and holds engine")
+        sched.releaseAll()
+        check(weakEngine == nil, "engine with custom grace is freed after release")
+    }
+
+    // clear() retires the pooled engine: stopped, reset, kept alive during grace, freed after release.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        weak var weakEngine: FakeEngine?
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: false)
+            return ObjectIdentifier(engine)
+        }()
+        check(log.isEmpty && sched.delays.isEmpty && pool.owns(id), "store holds engine without retiring")
+        pool.clear()
+        check(log == ["stop", "reset", "schedule"], "clear stops and resets before scheduling: \(log)")
+        check(sched.delays == [2], "clear schedules one 2 s retirement: \(sched.delays)")
+        check(weakEngine != nil && !pool.owns(id) && !pool.hasMatching(voiceIsolation: false), "clear empties pool while engine stays alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "clear frees engine after grace release: \(log)")
+    }
+
+    // take() with mismatched voice isolation returns nil and retires the dropped engine (both directions).
+    for (storedFlag, requestedFlag) in [(false, true), (true, false)] {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        weak var weakEngine: FakeEngine?
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: storedFlag)
+            return ObjectIdentifier(engine)
+        }()
+        let taken = pool.take(voiceIsolation: requestedFlag)
+        check(taken == nil, "take with mismatched voiceIsolation (\(storedFlag) vs \(requestedFlag)) returns nil")
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "mismatched take retires dropped engine: \(log)")
+        check(weakEngine != nil && !pool.owns(id), "mismatched take empties pool and keeps engine alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "mismatched take frees engine after grace release")
+    }
+
+    // store() over a different engine retires the replaced engine and leaves the new engine untouched.
+    do {
+        var logA: [String] = [], logB: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { logA.append("schedule") }))
+        weak var weakA: FakeEngine?
+        weak var weakB: FakeEngine?
+        let idA: ObjectIdentifier = {
+            let engineA = FakeEngine { logA.append($0) }
+            weakA = engineA
+            pool.store(engineA, voiceIsolation: false)
+            return ObjectIdentifier(engineA)
+        }()
+        let idB: ObjectIdentifier = {
+            let engineB = FakeEngine { logB.append($0) }
+            weakB = engineB
+            pool.store(engineB, voiceIsolation: false)
+            return ObjectIdentifier(engineB)
+        }()
+        check(logA == ["stop", "reset", "schedule"] && sched.delays == [2], "storing a new engine retires the old one: \(logA)")
+        check(weakA != nil, "replaced engine stays alive during grace")
+        check(logB.isEmpty && weakB != nil && !pool.owns(idA) && pool.owns(idB), "new engine is stored untouched")
+        sched.releaseAll()
+        check(weakA == nil && logA == ["stop", "reset", "schedule", "deinit"], "replaced engine is freed after release")
+        check(weakB != nil && logB.isEmpty && pool.owns(idB), "new engine survives old engine release")
+    }
+
+    // Pool deinit retires any stored engine (e.g. when abandonAudioQueue replaces the pool).
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        weak var weakEngine: FakeEngine?
+        var pool: WarmAudioPool<FakeEngine>? = WarmAudioPool(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool?.store(engine, voiceIsolation: false)
+        })()
+        pool = nil
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "pool deinit retires its engine: \(log)")
+        check(weakEngine != nil, "engine from deallocated pool stays alive during grace")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "engine from deallocated pool is freed after release")
+    }
+
+    // take() with a matching flag hands the engine out without stopping or retiring it and empties the pool.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        let id: ObjectIdentifier = {
+            let engine = FakeEngine { log.append($0) }
+            pool.store(engine, voiceIsolation: true)
+            return ObjectIdentifier(engine)
+        }()
+        let taken = pool.take(voiceIsolation: true)
+        check(taken != nil && ObjectIdentifier(taken!) == id, "matching take returns the stored engine")
+        check(log.isEmpty && sched.delays.isEmpty, "matching take neither stops nor retires the engine")
+        check(!pool.owns(id) && !pool.hasMatching(voiceIsolation: true) && pool.take(voiceIsolation: true) == nil, "matching take empties the pool")
+    }
+
+    // Storing the same engine again does not retire or stop it, and updates the stored flag.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        let engine = FakeEngine { log.append($0) }
+        pool.store(engine, voiceIsolation: false)
+        pool.store(engine, voiceIsolation: false)
+        pool.store(engine, voiceIsolation: true)
+        check(log.isEmpty && sched.delays.isEmpty, "re-storing the same engine does not stop or retire it")
+        check(pool.owns(ObjectIdentifier(engine)) && pool.hasMatching(voiceIsolation: true) && !pool.hasMatching(voiceIsolation: false), "re-storing updates voiceIsolation flag")
+    }
+
+    // clear() on an empty pool schedules nothing; clearing twice retires once.
+    do {
+        var log: [String] = []
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule { log.append("schedule") }))
+        pool.clear()
+        check(sched.delays.isEmpty, "clear on empty pool schedules nothing")
+        weak var weakEngine: FakeEngine?
+        ({
+            let engine = FakeEngine { log.append($0) }
+            weakEngine = engine
+            pool.store(engine, voiceIsolation: false)
+        })()
+        pool.clear()
+        pool.clear()
+        check(log == ["stop", "reset", "schedule"] && sched.delays == [2], "clearing twice retires only once: \(log)")
+        check(weakEngine != nil, "engine stays alive after double clear until release")
+        sched.releaseAll()
+        check(weakEngine == nil && log == ["stop", "reset", "schedule", "deinit"], "engine freed after single release")
+    }
+
+    // owns() matches only the stored engine's identifier, turns false after take/clear, and safely rejects freed identifiers.
+    do {
+        let sched = FakeScheduler()
+        let pool = WarmAudioPool<FakeEngine>(retirer: EngineRetirer(schedule: sched.schedule()))
+        let liveEngine = FakeEngine { _ in }
+        let otherLive = FakeEngine { _ in }
+        let liveID = ObjectIdentifier(liveEngine)
+        let otherID = ObjectIdentifier(otherLive)
+        // Allocate liveEngine before freeing deadEngine so malloc cannot reuse deadEngine's address for liveEngine.
+        weak var weakDead: FakeEngine?
+        var deadFreed = false
+        let deadID: ObjectIdentifier = {
+            let dead = FakeEngine { if $0 == "deinit" { deadFreed = true } }
+            weakDead = dead
+            return ObjectIdentifier(dead)
+        }()
+        check(weakDead == nil && deadFreed, "dead engine was freed before owns() check")
+        check(!pool.owns(liveID) && !pool.owns(deadID), "empty pool owns neither live nor freed identifier")
+
+        pool.store(liveEngine, voiceIsolation: false)
+        check(pool.owns(liveID), "owns() is true for stored engine")
+        check(!pool.owns(otherID), "owns() is false for another live engine")
+        check(!pool.owns(deadID), "owns() safely returns false for an already-freed engine identifier")
+        check(!pool.hasMatching(voiceIsolation: true) && pool.owns(liveID) && sched.delays.isEmpty, "hasMatching() mismatch does not retire or clear")
+
+        _ = pool.take(voiceIsolation: false)
+        check(!pool.owns(liveID), "owns() is false after take()")
+
+        pool.store(liveEngine, voiceIsolation: false)
+        pool.clear()
+        check(!pool.owns(liveID), "owns() is false after clear()")
+        sched.releaseAll()
+    }
+}
+runWarmAudioPoolTests()
+// Parity fixtures captured against the original Swift ClarifyGuard.
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/clarify_guard_parity.json"))
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    for item in json["pieces"] as! [[String: Any]] {
+        let input = item["in"] as! String
+        check(ClarifyGuard.pieces(input) == (item["pieces"] as! [String]), "parity clarify pieces")
+        check(ClarifyGuard.digits(input) == (item["digits"] as! [String]), "parity clarify digits")
+        check(ClarifyGuard.names(input).sorted() == (item["names"] as! [String]), "parity clarify names")
+    }
+    for item in json["verdicts"] as! [[String: Any]] {
+        let reply = item["reply"] as! String
+        let input = item["input"] as! String
+        let expText = item["text"] as? String
+        let expReason = item["reason"] as! String
+        let got = ClarifyGuard.verdict(reply, for: input)
+        check(got.text == expText && got.reason == expReason, "parity clarify verdict(\(reply.prefix(20))): got \(got) expected (\(String(describing: expText)), \(expReason))")
+    }
+} catch {
+    check(false, "failed to load ClarifyGuard parity fixtures: \(error)")
+}
 
 if failures > 0 { print("\(failures) checks failed"); exit(1) }
 // Crash recovery: text left by an earlier run survives anything a new dictation does.

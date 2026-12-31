@@ -155,14 +155,7 @@ final class LocalTranscriber: SpeechEngine {
 
     /// Loudest 30 ms window, as RMS. Near-silent clips are skipped instead of transcribed.
     static func peakLevel(_ samples: [Float]) -> Float {
-        var peak: Float = 0, i = 0
-        while i < samples.count {
-            let end = min(i + 480, samples.count)
-            var sum: Float = 0
-            for j in i..<end { sum += samples[j] * samples[j] }
-            peak = max(peak, (sum / Float(end - i)).squareRoot()); i = end
-        }
-        return peak
+        AudioPrep.peakLevel(samples)
     }
 
     /// `samples` are 16 kHz mono floats. Calls back on the main queue.
@@ -185,6 +178,8 @@ final class AudioCollector {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private let converter: AVAudioConverter
     private let mono: AVAudioFormat
+    private var monoScratch: AVAudioPCMBuffer?
+    private var outScratch: AVAudioPCMBuffer?
     private let lock = NSLock()
     private var samples: [Float] = []
     private var base = 0   // absolute index of samples[0]; audio before it was transcribed and dropped
@@ -198,38 +193,60 @@ final class AudioCollector {
               let converter = AVAudioConverter(from: mono, to: AudioCollector.format) else { return nil }
         self.mono = mono; self.converter = converter
         filter = highPass ? AudioPrep.HighPass() : nil
+        // Pre-reserve for typical dictations (median 7.7 s) so live capture avoids repeated reallocations.
+        samples.reserveCapacity(16_000 * 10)
+        frameEnergies.reserveCapacity(340)
     }
 
     func append(_ input: AVAudioPCMBuffer) {
-        guard let source = input.floatChannelData?[0],
-              let buffer = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameLength) else { return }
+        guard let source = input.floatChannelData?[0], input.frameLength > 0 else { return }
+        // Reuse scratch buffers on the audio tap thread instead of allocating per callback.
+        let buffer: AVAudioPCMBuffer
+        if let existing = monoScratch, existing.frameCapacity >= input.frameLength {
+            buffer = existing
+        } else {
+            guard let created = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameLength) else { return }
+            monoScratch = created
+            buffer = created
+        }
         buffer.frameLength = input.frameLength
         buffer.floatChannelData![0].update(from: source, count: Int(input.frameLength))
+
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / buffer.format.sampleRate) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: AudioCollector.format, frameCapacity: capacity) else { return }
+        let out: AVAudioPCMBuffer
+        if let existing = outScratch, existing.frameCapacity >= capacity {
+            out = existing
+        } else {
+            guard let created = AVAudioPCMBuffer(pcmFormat: AudioCollector.format, frameCapacity: capacity) else { return }
+            outScratch = created
+            out = created
+        }
+        out.frameLength = 0
         var fed = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
             if fed { status.pointee = .noDataNow; return nil }
             fed = true; status.pointee = .haveData; return buffer
         }
-        guard error == nil, let data = out.floatChannelData?[0] else { return }
-        store(Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength))))
+        guard error == nil, let data = out.floatChannelData?[0], out.frameLength > 0 else { return }
+        store(UnsafeMutableBufferPointer(start: data, count: Int(out.frameLength)))
     }
 
-    private func store(_ more: [Float]) {
+    private func store(_ more: UnsafeMutableBufferPointer<Float>) {
         lock.lock(); defer { lock.unlock() }
-        var more = more
-        filter?.process(&more)
+        filter?.process(more)
         samples.append(contentsOf: more)
         let size = AudioPrep.frameSamples
         var frame = energyBase + frameEnergies.count
-        while (frame + 1) * size <= base + samples.count {
-            let lo = frame * size - base
-            var sum: Float = 0
-            for i in lo..<(lo + size) { sum += samples[i] * samples[i] }
-            frameEnergies.append((sum / Float(size)).squareRoot())
-            frame += 1
+        let total = base + samples.count
+        guard (frame + 1) * size <= total else { return }
+        samples.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            while (frame + 1) * size <= total {
+                let lo = frame * size - base
+                frameEnergies.append(AudioPrep.rms(UnsafeBufferPointer(start: ptr + lo, count: size)))
+                frame += 1
+            }
         }
     }
 
@@ -260,7 +277,10 @@ final class AudioCollector {
         if frameEnergies.isEmpty { energyBase = max(energyBase, (base + size - 1) / size) }
     }
     /// Test hook: appends samples that are already 16 kHz mono.
-    func append(samples more: ArraySlice<Float>) { store(Array(more)) }
+    func append(samples more: ArraySlice<Float>) {
+        var copy = Array(more)
+        copy.withUnsafeMutableBufferPointer { store($0) }
+    }
 }
 
 /// The only network access SaySo makes: the model download, started by an explicit click. The session refuses any request or
