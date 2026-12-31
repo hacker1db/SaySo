@@ -121,6 +121,35 @@ check(g.triggerUp(at: 1, active: true) == .none, "stray release ignored")
 check(ShortcutTrigger.eitherCommand.keyCodes == [54, 55], "either command covers both keys")
 check(ShortcutTrigger.controlOptionSpace.isModifierGesture == false, "classic shortcut is not a gesture")
 check(ShortcutTrigger.rightCommand.startHint == "Double-tap right ⌘", "hint text")
+
+// Parity fixture trace captured against the original Swift TapGesture (120 transitions).
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/shortcut_parity.json"))
+    let steps = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+    var pg = TapGesture()
+    for (idx, step) in steps.enumerated() {
+        let op = step["op"] as! String
+        let t = step["t"] as! Double
+        let kcRaw = step["kc"] as! Int
+        let active = step["active"] as! Bool
+        let expOut = step["out"] as! Int
+        let expPressed = step["pressed"] as! Bool
+        let expHold = step["hold"] as! Bool
+        let out: TapGesture.Output
+        switch op {
+        case "down": out = pg.triggerDown(at: t, keyCode: kcRaw >= 0 ? UInt16(kcRaw) : nil, active: active)
+        case "up": out = pg.triggerUp(at: t, active: active)
+        case "other": out = pg.otherInput()
+        case "hold": out = pg.holdCheck(at: t, active: active)
+        default: pg.reset(); out = .none
+        }
+        let code = out == .start ? 1 : (out == .stop ? 2 : (out == .cancel ? 3 : 0))
+        check(code == expOut && pg.isPressed == expPressed && pg.holdActive == expHold,
+              "parity shortcut step \(idx) (\(op)): got (\(code), \(pg.isPressed), \(pg.holdActive))")
+    }
+} catch {
+    check(false, "failed to load Shortcut parity fixtures: \(error)")
+}
 // Cleanup: fillers, repeats and false starts go; meaning words stay.
 check(TextCleanup.tidy("um so I think uh we should go") == "So I think we should go", "fillers removed: \(TextCleanup.tidy("um so I think uh we should go"))")
 check(TextCleanup.tidy("So, um, we should ship it.") == "So, we should ship it.", "filler with commas: \(TextCleanup.tidy("So, um, we should ship it."))")

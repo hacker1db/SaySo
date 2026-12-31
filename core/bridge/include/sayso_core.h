@@ -117,6 +117,40 @@ int32_t sayso_clarify_verdict(const uint8_t *reply_ptr, size_t reply_len,
                               const uint8_t *input_ptr, size_t input_len,
                               bool *out_accepted, SaysoBuf *out_text, SaysoBuf *out_reason);
 
+/* Shortcut / TapGesture */
+typedef enum SaysoGestureOutput {
+    SAYSO_GESTURE_NONE = 0,
+    SAYSO_GESTURE_START = 1,
+    SAYSO_GESTURE_STOP = 2,
+    SAYSO_GESTURE_CANCEL = 3,
+} SaysoGestureOutput;
+
+typedef struct SaysoTapGesture {
+    double max_tap;
+    double max_gap;
+    double hold_delay;
+    double down_at;
+    double last_tap_up;
+    uint16_t down_key_code;
+    bool hold_active;
+    bool has_down_at;
+    bool has_down_key_code;
+    bool spoiled;
+    bool has_last_tap_up;
+    bool started_on_down;
+} SaysoTapGesture;
+
+int32_t sayso_shortcut_device_mask(uint16_t key_code, bool *out_has, size_t *out_mask);
+int32_t sayso_shortcut_device_pair_mask(uint16_t key_code, bool *out_has, size_t *out_mask);
+bool sayso_shortcut_is_key_down(uint16_t key_code, size_t raw_flags, bool generic_flag_present);
+SaysoTapGesture sayso_gesture_new(void);
+bool sayso_gesture_is_pressed(const SaysoTapGesture *gesture);
+uint8_t sayso_gesture_trigger_down(SaysoTapGesture *gesture, double t, bool has_key_code, uint16_t key_code, bool active);
+uint8_t sayso_gesture_trigger_up(SaysoTapGesture *gesture, double t, bool active);
+uint8_t sayso_gesture_other_input(SaysoTapGesture *gesture);
+uint8_t sayso_gesture_hold_check(SaysoTapGesture *gesture, double t, bool active);
+void sayso_gesture_reset(SaysoTapGesture *gesture);
+
 #ifdef __cplusplus
 }
 #endif

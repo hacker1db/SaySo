@@ -1122,6 +1122,168 @@ pub unsafe extern "C" fn sayso_clarify_verdict(
     })
 }
 
+/// # Safety
+/// `out_has` and `out_mask` must be valid writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_shortcut_device_mask(
+    key_code: u16,
+    out_has: *mut bool,
+    out_mask: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_mask.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        match crate::shortcut::device_mask(key_code) {
+            Some(m) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_mask = m;
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_mask = 0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+/// # Safety
+/// `out_has` and `out_mask` must be valid writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_shortcut_device_pair_mask(
+    key_code: u16,
+    out_has: *mut bool,
+    out_mask: *mut usize,
+) -> i32 {
+    guard(|| {
+        if out_has.is_null() || out_mask.is_null() {
+            return SAYSO_ERR_NULL;
+        }
+        match crate::shortcut::device_pair_mask(key_code) {
+            Some(m) => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = true;
+                    *out_mask = m;
+                }
+            }
+            None => {
+                // SAFETY: Output pointers were checked non-null.
+                unsafe {
+                    *out_has = false;
+                    *out_mask = 0;
+                }
+            }
+        }
+        SAYSO_OK
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sayso_shortcut_is_key_down(
+    key_code: u16,
+    raw_flags: usize,
+    generic_flag_present: bool,
+) -> bool {
+    crate::shortcut::is_key_down(key_code, raw_flags, generic_flag_present)
+}
+
+#[no_mangle]
+pub extern "C" fn sayso_gesture_new() -> crate::shortcut::TapGesture {
+    crate::shortcut::TapGesture::new()
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_is_pressed(
+    gesture: *const crate::shortcut::TapGesture,
+) -> bool {
+    if gesture.is_null() {
+        return false;
+    }
+    // SAFETY: `gesture` was checked non-null.
+    unsafe { (*gesture).is_pressed() }
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_trigger_down(
+    gesture: *mut crate::shortcut::TapGesture,
+    t: f64,
+    has_key_code: bool,
+    key_code: u16,
+    active: bool,
+) -> u8 {
+    if gesture.is_null() {
+        return crate::shortcut::GestureOutput::None as u8;
+    }
+    let kc = if has_key_code { Some(key_code) } else { None };
+    // SAFETY: `gesture` was checked non-null and is exclusively borrowed for this call.
+    unsafe { (*gesture).trigger_down(t, kc, active) as u8 }
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_trigger_up(
+    gesture: *mut crate::shortcut::TapGesture,
+    t: f64,
+    active: bool,
+) -> u8 {
+    if gesture.is_null() {
+        return crate::shortcut::GestureOutput::None as u8;
+    }
+    // SAFETY: `gesture` was checked non-null and is exclusively borrowed for this call.
+    unsafe { (*gesture).trigger_up(t, active) as u8 }
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_other_input(
+    gesture: *mut crate::shortcut::TapGesture,
+) -> u8 {
+    if gesture.is_null() {
+        return crate::shortcut::GestureOutput::None as u8;
+    }
+    // SAFETY: `gesture` was checked non-null and is exclusively borrowed for this call.
+    unsafe { (*gesture).other_input() as u8 }
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_hold_check(
+    gesture: *mut crate::shortcut::TapGesture,
+    t: f64,
+    active: bool,
+) -> u8 {
+    if gesture.is_null() {
+        return crate::shortcut::GestureOutput::None as u8;
+    }
+    // SAFETY: `gesture` was checked non-null and is exclusively borrowed for this call.
+    unsafe { (*gesture).hold_check(t, active) as u8 }
+}
+
+/// # Safety
+/// `gesture` must be a valid writable pointer to `TapGesture`.
+#[no_mangle]
+pub unsafe extern "C" fn sayso_gesture_reset(gesture: *mut crate::shortcut::TapGesture) {
+    if !gesture.is_null() {
+        // SAFETY: `gesture` was checked non-null and is exclusively borrowed for this call.
+        unsafe { (*gesture).reset() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
