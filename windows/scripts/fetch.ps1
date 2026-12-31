@@ -1,3 +1,4 @@
+#Requires -Version 7
 # Downloads ONNX Runtime and Phonon-2 into -Out, checking every file against its pinned SHA-256.
 # Files that are already there and match are kept. Usage: fetch.ps1 -Bench <sayso-bench.exe> -Out <folder>
 param(

@@ -1,4 +1,4 @@
-# Speaks fixed sentences into 16 kHz mono WAV files with the Windows voice, so the benchmark needs no recordings of anyone.
+# Speaks fixed sentences into 16 kHz mono WAV files with the Windows voice, and writes each sentence next to its file, so the benchmark needs no recordings of anyone.
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -19,4 +19,5 @@ foreach ($name in $clips.Keys) {
     $voice.SetOutputToWaveFile("$Out/$name.wav", $format)
     $voice.Speak($clips[$name])
     $voice.Dispose()
+    Set-Content "$Out/$name.txt" $clips[$name] -NoNewline -Encoding ascii
 }

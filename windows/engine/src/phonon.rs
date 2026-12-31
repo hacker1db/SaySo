@@ -33,6 +33,15 @@ impl Timings {
     }
 }
 
+/// How ONNX Runtime uses the processor.
+#[derive(Clone, Copy, Debug)]
+pub struct Threads {
+    pub encoder: usize,
+    pub decoder: usize,
+    /// Let worker threads wait in a busy loop between steps. They still sleep once a call is over.
+    pub spin: bool,
+}
+
 /// A loaded model. Loading takes seconds, so the app keeps one for its whole life.
 pub struct Phonon {
     features: Session,
@@ -44,26 +53,34 @@ pub struct Phonon {
 
 impl Phonon {
     /// Loads the model from `folder` with the ONNX Runtime library at `runtime`. The caller has already checked both against
-    /// their pinned hashes (see `model`). `threads` is the number of CPU threads the encoder uses.
-    pub fn load(runtime: &Path, folder: &Path, threads: usize) -> Result<Phonon, Error> {
+    /// their pinned hashes (see `model`).
+    ///
+    /// ONNX Runtime can be set up only once per process, so this works once: after a failure the app has to restart.
+    pub fn load(runtime: &Path, folder: &Path, threads: Threads) -> Result<Phonon, Error> {
+        // Given a bare name, Windows would search other folders and could load a different ONNX Runtime.
+        if !runtime.is_absolute() {
+            return Err("the path to ONNX Runtime must be absolute".into());
+        }
         let environment = ort::init_from(runtime)?.with_name("sayso").with_telemetry(false).build()?;
+        let spin = if threads.spin { "1" } else { "0" };
         let open = |file: &str, threads: usize| -> Result<Session, Error> {
             let mut builder = Session::builder(&environment)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
                 .map_err(|e| e.to_string())?
                 .with_intra_threads(threads)
                 .map_err(|e| e.to_string())?
-                // Idle worker threads sleep instead of spinning, so SaySo uses no CPU between dictations.
-                .with_config_entry("session.intra_op.allow_spinning", "0")
+                .with_config_entry("session.intra_op.allow_spinning", spin)
+                .map_err(|e| e.to_string())?
+                // SaySo must use no processor time between dictations.
+                .with_config_entry("session.force_spinning_stop", "1")
                 .map_err(|e| e.to_string())?;
             Ok(builder.commit_from_file(folder.join(file))?)
         };
         let vocab = std::fs::read_to_string(folder.join(model::VOCAB))?;
         Ok(Phonon {
             features: open(model::FEATURES, 1)?,
-            encoder: open(model::ENCODER, threads)?,
-            // Each decoder step is tiny: handing it to more threads costs more than it saves.
-            decoder: open(model::DECODER, 1)?,
+            encoder: open(model::ENCODER, threads.encoder)?,
+            decoder: open(model::DECODER, threads.decoder)?,
             vocab: Vocab::parse(&vocab).ok_or("vocab.txt is not a Phonon-2 vocabulary")?,
             _environment: environment,
         })
@@ -73,6 +90,10 @@ impl Phonon {
     pub fn transcribe(&mut self, samples: &[f32]) -> Result<(String, Timings), Error> {
         if samples.len() > MAX_SECONDS * SAMPLE_RATE {
             return Err(format!("at most {MAX_SECONDS} s of audio per call").into());
+        }
+        // One such sample would spread through the whole clip and come back as an empty transcript.
+        if !samples.iter().all(|s| s.is_finite()) {
+            return Err("the audio is damaged".into());
         }
         let mut timings = Timings::default();
         if samples.len() < SAMPLE_RATE / 10 {

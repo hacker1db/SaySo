@@ -1,15 +1,15 @@
 //! Times the speech engine on real files, and lists the pinned model files for download scripts.
 //!
 //!   sayso-bench files
-//!   sayso-bench run <onnxruntime.dll> <model folder> <threads> <runs> <clip.wav>...
+//!   sayso-bench run <onnxruntime.dll> <model folder> <encoder threads> <decoder threads> <spin|sleep> <runs> <clip.wav>...
 
 use std::path::Path;
 use std::time::Instant;
 
-use sayso_engine::{model, wav, Error, Phonon, Timings, SAMPLE_RATE};
+use sayso_engine::{model, wav, Error, Phonon, Threads, Timings, SAMPLE_RATE};
 
 const USAGE: &str = "usage: sayso-bench files
-       sayso-bench run <onnxruntime.dll> <model folder> <threads> <runs> <clip.wav>...";
+       sayso-bench run <onnxruntime.dll> <model folder> <encoder threads> <decoder threads> <spin|sleep> <runs> <clip.wav>...";
 
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,20 +21,26 @@ fn main() -> Result<(), Error> {
             }
             Ok(())
         }
-        ["run", runtime, folder, threads, runs, ref clips @ ..] if !clips.is_empty() => {
-            run(Path::new(runtime), Path::new(folder), threads.parse()?, runs.parse()?, clips)
-        }
+        ["run", runtime, folder, encoder, decoder, wait @ ("spin" | "sleep"), runs, ref clips @ ..] if !clips.is_empty() => run(
+            Path::new(runtime),
+            Path::new(folder),
+            Threads { encoder: encoder.parse()?, decoder: decoder.parse()?, spin: wait == "spin" },
+            runs.parse()?,
+            clips,
+        ),
         _ => Err(USAGE.into()),
     }
 }
 
-fn run(runtime: &Path, folder: &Path, threads: usize, runs: usize, clips: &[&str]) -> Result<(), Error> {
-    if runs == 0 {
-        return Err(USAGE.into());
+fn run(runtime: &Path, folder: &Path, threads: Threads, runs: usize, clips: &[&str]) -> Result<(), Error> {
+    // An odd count has one middle run, which is the median.
+    if runs.is_multiple_of(2) || threads.encoder == 0 || threads.decoder == 0 {
+        return Err("runs must be odd, and threads at least 1".into());
     }
     let started = Instant::now();
     let mut phonon = Phonon::load(runtime, folder, threads)?;
-    println!("## {threads} thread(s), {runs} runs\n");
+    let wait = if threads.spin { "spin" } else { "sleep" };
+    println!("## encoder {}, decoder {}, {wait}, {runs} runs\n", threads.encoder, threads.decoder);
     println!("Model load: {:.0} ms\n", ms(started.elapsed()));
     println!("| Clip | Audio s | First ms | Median ms | p95 ms | Features | Encoder | Decoder | Real-time factor |");
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
