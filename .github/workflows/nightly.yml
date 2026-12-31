@@ -40,7 +40,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha="$(gh api "repos/$GH_REPO/commits/main" --jq .sha)"
-          if gh release view nightly --json body -q .body 2>/dev/null | grep -q "$sha"; then
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]   # an empty answer would match any notes
+          if gh release view nightly --json body -q .body 2>/dev/null | grep -Fq " at $sha (run "; then
             echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nightly already built from $sha"
           fi
 
@@ -115,6 +116,17 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.hacker1db.personal-dictation.nightly
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = Sayso
           test "$(/usr/libexec/PlistBuddy -c 'Print :SaysoCommit' "$plist")" = "$BUILT_SHA"
+      # Re-running the sign job of an old run would publish its kept artifact over a newer nightly. Branch builds are deliberate.
+      - name: Refuse a commit older than the published nightly
+        if: env.REF == 'main'
+        run: |
+          # shellcheck disable=SC2016  # the backticks are literal text in the notes
+          published="$(gh release view nightly --json body -q .body 2>/dev/null | sed -n 's/.*built from `main` at \([0-9a-f]\{40\}\) (run .*/\1/p' | head -1)"
+          if [[ -z "$published" || "$published" == "$BUILT_SHA" ]]; then exit 0; fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BUILT_SHA...$published" --jq .status)"
+          if [[ "$status" == ahead ]]; then
+            echo "::error::The nightly is already at $published, which is newer than $BUILT_SHA."; exit 1
+          fi
       - run: brew install cosign
 
       - name: Import Developer ID certificate
