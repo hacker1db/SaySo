@@ -4,8 +4,7 @@
 
 use std::collections::BTreeMap;
 
-pub const API_VERSION: &str = "2025-10-15";
-pub const OPENAI_API_VERSION: &str = "2025-03-01-preview";
+use crate::unicode::is_foundation_trim_ws;
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -346,7 +345,7 @@ pub fn realtime_audio_append_json(samples: &[f32]) -> Vec<u8> {
 enum JsonVal {
     Null,
     Bool(bool),
-    Num,
+    Num(f64),
     Str(String),
     Arr(Vec<JsonVal>),
     Obj(BTreeMap<String, JsonVal>),
@@ -374,20 +373,27 @@ impl JsonVal {
     fn as_bool(&self) -> Option<bool> {
         match self {
             JsonVal::Bool(b) => Some(*b),
+            JsonVal::Num(n) if *n == 1.0 => Some(true),
+            JsonVal::Num(n) if *n == 0.0 => Some(false),
             _ => None,
         }
     }
 }
 
 struct JsonParser<'a> {
+    text: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn parse(input: &'a [u8]) -> Option<JsonVal> {
+        let stripped = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(input);
+        // Validate UTF-8 once up front so string parsing copies plain runs in O(n).
+        let text = std::str::from_utf8(stripped).ok()?;
         let mut p = Self {
-            bytes: input,
+            text,
+            bytes: text.as_bytes(),
             pos: 0,
         };
         let v = p.parse_value(0)?;
@@ -408,7 +414,7 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_value(&mut self, depth: usize) -> Option<JsonVal> {
-        if depth > 64 {
+        if depth > 512 {
             return None;
         }
         self.skip_ws();
@@ -420,7 +426,7 @@ impl<'a> JsonParser<'a> {
             b't' => self.consume(b"true").then_some(JsonVal::Bool(true)),
             b'f' => self.consume(b"false").then_some(JsonVal::Bool(false)),
             b'n' => self.consume(b"null").then_some(JsonVal::Null),
-            b'-' | b'0'..=b'9' => self.parse_number().then_some(JsonVal::Num),
+            b'-' | b'0'..=b'9' => self.parse_number().map(JsonVal::Num),
             _ => None,
         }
     }
@@ -434,7 +440,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_number(&mut self) -> bool {
+    fn parse_number(&mut self) -> Option<f64> {
         let start = self.pos;
         if self.bytes.get(self.pos) == Some(&b'-') {
             self.pos += 1;
@@ -447,7 +453,7 @@ impl<'a> JsonParser<'a> {
                     self.pos += 1;
                 }
             }
-            _ => return false,
+            _ => return None,
         }
         if self.bytes.get(self.pos) == Some(&b'.') {
             self.pos += 1;
@@ -456,7 +462,7 @@ impl<'a> JsonParser<'a> {
                 self.pos += 1;
             }
             if self.pos == frac_start {
-                return false;
+                return None;
             }
         }
         if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
@@ -469,17 +475,23 @@ impl<'a> JsonParser<'a> {
                 self.pos += 1;
             }
             if self.pos == exp_start {
-                return false;
+                return None;
             }
         }
-        self.pos > start
+        let val = self.text[start..self.pos].parse::<f64>().ok()?;
+        val.is_finite().then_some(val)
     }
 
     fn parse_hex4(&mut self) -> Option<u16> {
         if self.pos + 4 > self.bytes.len() {
             return None;
         }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]).ok()?;
+        let slice = &self.bytes[self.pos..self.pos + 4];
+        // Reject signs (`+`/`-`) that `u16::from_str_radix` would otherwise accept.
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let s = &self.text[self.pos..self.pos + 4];
         let val = u16::from_str_radix(s, 16).ok()?;
         self.pos += 4;
         Some(val)
@@ -492,51 +504,61 @@ impl<'a> JsonParser<'a> {
         self.pos += 1;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
+            // Fast O(n) scan over plain UTF-8 bytes (UTF-8 multibyte bytes are >= 0x80 and never
+            // collide with `"`, `\`, or control chars < 0x20).
+            let chunk_start = self.pos;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b == b'"' || b == b'\\' || b < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > chunk_start {
+                out.push_str(&self.text[chunk_start..self.pos]);
+            }
+            if self.pos >= self.bytes.len() {
+                return None;
+            }
             let b = self.bytes[self.pos];
             if b == b'"' {
                 self.pos += 1;
                 return Some(out);
             }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self.bytes.get(self.pos)?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if !self.consume(b"\\u") {
-                                return None;
-                            }
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            let combined =
-                                0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            out.push(char::from_u32(combined)?);
-                        } else {
-                            out.push(char::from_u32(code as u32)?);
-                        }
-                    }
-                    _ => return None,
-                }
-            } else if b < 0x20 {
+            if b < 0x20 {
                 return None;
-            } else {
-                // Consume a full valid UTF-8 scalar.
-                let rest = std::str::from_utf8(&self.bytes[self.pos..]).ok()?;
-                let ch = rest.chars().next()?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+            }
+            // Escape sequence (`\`).
+            self.pos += 1;
+            let esc = *self.bytes.get(self.pos)?;
+            self.pos += 1;
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\u{08}'),
+                b'f' => out.push('\u{0C}'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => {
+                    let code = self.parse_hex4()?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if !self.consume(b"\\u") {
+                            return None;
+                        }
+                        let low = self.parse_hex4()?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        let combined =
+                            0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                        out.push(char::from_u32(combined)?);
+                    } else {
+                        out.push(char::from_u32(code as u32)?);
+                    }
+                }
+                _ => return None,
             }
         }
         None
@@ -554,7 +576,14 @@ impl<'a> JsonParser<'a> {
             items.push(self.parse_value(depth)?);
             self.skip_ws();
             match self.bytes.get(self.pos)? {
-                b',' => self.pos += 1,
+                b',' => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.bytes.get(self.pos) == Some(&b']') {
+                        self.pos += 1;
+                        return Some(JsonVal::Arr(items));
+                    }
+                }
                 b']' => {
                     self.pos += 1;
                     return Some(JsonVal::Arr(items));
@@ -581,10 +610,18 @@ impl<'a> JsonParser<'a> {
             }
             self.pos += 1;
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            // Match Foundation JSONSerialization: first occurrence wins on duplicate keys.
+            map.entry(key).or_insert(val);
             self.skip_ws();
             match self.bytes.get(self.pos)? {
-                b',' => self.pos += 1,
+                b',' => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.bytes.get(self.pos) == Some(&b'}') {
+                        self.pos += 1;
+                        return Some(JsonVal::Obj(map));
+                    }
+                }
                 b'}' => {
                     self.pos += 1;
                     return Some(JsonVal::Obj(map));
@@ -609,6 +646,10 @@ pub fn parse_deployments(data: &[u8]) -> (Vec<Deployment>, Option<String>) {
     let Some(items) = obj.get("value").and_then(JsonVal::as_arr) else {
         return (Vec::new(), next_link);
     };
+    // Match Swift `json["value"] as? [[String: Any]]`: reject the array if any element is not an object.
+    if !items.iter().all(|v| v.as_obj().is_some()) {
+        return (Vec::new(), next_link);
+    }
     let mut result = Vec::new();
     for item in items {
         let Some(item_obj) = item.as_obj() else {
@@ -699,7 +740,7 @@ pub fn parse_realtime_event(data: &[u8]) -> Option<RealtimeEvent> {
             obj.get("transcript")
                 .and_then(JsonVal::as_str)
                 .unwrap_or("")
-                .trim()
+                .trim_matches(is_foundation_trim_ws)
                 .to_string(),
         ),
         "conversation.item.input_audio_transcription.failed" | "error" => {
@@ -732,19 +773,22 @@ fn format_azure_error_fields(err: &BTreeMap<String, JsonVal>) -> String {
 pub fn transcript_from_response(data: &[u8]) -> Option<String> {
     let root = JsonParser::parse(data)?;
     let combined = root.as_obj()?.get("combinedPhrases")?.as_arr()?;
+    if !combined.iter().all(|v| v.as_obj().is_some()) {
+        return None;
+    }
     let mut parts = Vec::new();
     for item in combined {
         if let Some(t) = item.as_obj().and_then(|o| o.get("text")).and_then(JsonVal::as_str) {
             parts.push(t);
         }
     }
-    Some(parts.join(" ").trim().to_string())
+    Some(parts.join(" ").trim_matches(is_foundation_trim_ws).to_string())
 }
 
 pub fn openai_transcript_from_response(data: &[u8]) -> Option<String> {
     let root = JsonParser::parse(data)?;
     let text = root.as_obj()?.get("text")?.as_str()?;
-    Some(text.trim().to_string())
+    Some(text.trim_matches(is_foundation_trim_ws).to_string())
 }
 
 pub fn error_reason(status: i32, body: &[u8], proto: FoundryProto) -> String {
@@ -822,6 +866,49 @@ mod tests {
         assert_eq!(
             parse_realtime_event(br#"{"type":"error","error":{"code":"bad","message":"msg"}}"#),
             Some(RealtimeEvent::Failed("bad: msg".to_string()))
+        );
+    }
+
+    #[test]
+    fn json_edge_cases_and_linear_scaling() {
+        // Invalid \u+041 escape rejected, leading BOM & trailing comma accepted, first duplicate key wins.
+        assert_eq!(
+            parse_realtime_event(
+                br#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"\u+041"}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_realtime_event(
+                "\u{feff}{\"type\":\"conversation.item.input_audio_transcription.completed\",\"transcript\":\"ok\",}".as_bytes()
+            ),
+            Some(RealtimeEvent::Completed("ok".to_string()))
+        );
+        assert_eq!(
+            parse_realtime_event(
+                br#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"first","transcript":"second"}"#
+            ),
+            Some(RealtimeEvent::Completed("first".to_string()))
+        );
+        // Numeric capability 1 counts as true.
+        let (deps, _) = parse_deployments(
+            br#"{"value":[{"name":"a","properties":{"model":{"name":"x"},"capabilities":{"audioTranscription":1}}}]}"#,
+        );
+        assert_eq!(deps.len(), 1);
+
+        // Linear-time scaling check: 256 KB transcript JSON must parse rapidly (even in debug builds).
+        let payload = format!(
+            "{{\"type\":\"conversation.item.input_audio_transcription.completed\",\"transcript\":\"{}\"}}",
+            "hello wor ".repeat(26_000)
+        );
+        let t0 = std::time::Instant::now();
+        let ev = parse_realtime_event(payload.as_bytes());
+        let elapsed = t0.elapsed();
+        assert!(matches!(ev, Some(RealtimeEvent::Completed(ref s)) if s.len() > 250_000));
+        assert!(
+            elapsed.as_millis() < 200,
+            "256 KB JSON took {:?} (expected O(n) linear parse)",
+            elapsed
         );
     }
 }
