@@ -150,12 +150,16 @@ jobs:
           sha="$BUILT_SHA"
           notes="Test build, not a release. Version ${VERSION}, built from \`${REF}\` at ${sha} (run ${GITHUB_RUN_ID}).
           Install: \`brew install --cask hacker1db/sayso/sayso@nightly\`. Update: \`brew reinstall --cask sayso@nightly\`."
+          # Scheduled runs skip when the notes name main's commit, so they must name one only while its files are all there.
+          # --clobber deletes before it uploads: clear the notes first, write them last, and a failure in between is retried.
+          pending="A new test build is being published. If this message stays, publishing failed and a later run replaces it."
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly --prerelease --title "SaySo nightly (${REF})" --notes "$notes"
+            gh release edit nightly --notes "$pending"
           else
-            gh release create nightly --prerelease --target "$sha" --title "SaySo nightly (${REF})" --notes "$notes"
+            gh release create nightly --prerelease --target "$sha" --title "SaySo nightly" --notes "$pending"
           fi
           gh release upload nightly --clobber build/Sayso-nightly.zip build/Sayso-nightly.zip.sha256 build/Sayso-nightly.zip.sigstore.json
+          gh release edit nightly --prerelease --title "SaySo nightly (${REF})" --notes "$notes"
 
       - name: Remove signing keychain
         if: always()
