@@ -6,6 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -37,18 +38,22 @@ fn write_atomic_0600(folder: &Path, target: &Path, text: &str) -> bool {
     if fs::create_dir_all(folder).is_err() {
         return false;
     }
-    let pid = std::process::id();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = folder.join(format!(".sayso-draft-{pid}-{seq}.tmp"));
+    let tmp = folder.join(format!(".sayso-draft-{stamp}-{seq}.tmp"));
 
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     opts.mode(0o600);
 
-    let write_res = opts
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()));
+    let write_res = opts.open(&tmp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp);
         return false;
@@ -85,7 +90,21 @@ pub fn clear_recoverable(folder: &Path) {
     let _ = fs::remove_file(recovered_path(folder));
 }
 
+fn remove_leftover_temps(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            if name.starts_with(".sayso-draft-") && name.ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 pub fn keep_interrupted(folder: &Path) {
+    remove_leftover_temps(folder);
     let Some(interrupted) = read_non_empty(&live_path(folder)) else {
         return;
     };
@@ -106,7 +125,10 @@ mod tests {
     fn crash_recovery_lifecycle() {
         let dir = std::env::temp_dir().join(format!(
             "sayso-core-draft-test-{}-{}",
-            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
             TMP_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -143,6 +165,13 @@ mod tests {
 
         clear_recoverable(&dir);
         assert_eq!(recoverable(&dir), None);
+
+        // Leftover temp files from a crash between create and rename are cleaned up at launch.
+        let orphan = dir.join(".sayso-draft-999-0.tmp");
+        fs::write(&orphan, "stale transcript").unwrap();
+        assert!(orphan.exists());
+        keep_interrupted(&dir);
+        assert!(!orphan.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

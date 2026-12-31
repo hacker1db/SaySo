@@ -4,7 +4,7 @@ SaySo's pure-logic core lives in `core/` (`sayso_core`, Rust 2021 edition, stand
 
 ## Layout
 
-- `core/Cargo.toml`, `core/Cargo.lock`: staticlib (`libsayso_core.a`) + rlib crate with `[dependencies]` empty (`opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "unwind"`).
+- `core/Cargo.toml`, `core/Cargo.lock`, `rust-toolchain.toml`: staticlib (`libsayso_core.a`) + rlib crate with `[dependencies]` empty, `rust-version = "1.88"`, `channel = "stable"`, `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "unwind"`.
 - `core/src/lib.rs`: crate root with `#![deny(unsafe_code)]`; every logic module carries `#[forbid(unsafe_code)]`, and only `pub mod ffi` carries `#[allow(unsafe_code)]`.
 - Pure safe Rust modules (`#[forbid(unsafe_code)]`):
   - `core/src/text_cleanup.rs`: filler removal (`um`, `umm`, `uh`, `uhh`, `er`, `erm`, `ah`, `hmm`, `hm`, `mm` with digit-unit rules), 1–3 word immediate repeat collapsing, spoken self-corrections, custom word rules, sentence capitalization, and chunk joining. Zero `NSRegularExpression` or lazy regex compilation.
@@ -41,10 +41,10 @@ swift build -c release --product Sayso --force-resolved-versions
 
 ## C FFI contract and safety
 
-- **No unwinding across FFI:** every `extern "C"` function that can allocate or run non-trivial logic runs inside `catch_unwind(AssertUnwindSafe(...))` and returns `SaysoStatus` (`SAYSO_OK = 0`, `SAYSO_ERR_NULL = 1`, `SAYSO_ERR_INVALID_UTF8 = 2`, `SAYSO_ERR_INVALID_ARG = 3`, `SAYSO_ERR_IO = 4`, `SAYSO_ERR_PANIC = -1`). `[profile.release]` sets `panic = "unwind"`.
+- **No unwinding across FFI:** every `extern "C"` function that can allocate or run non-trivial logic runs inside `catch_unwind(AssertUnwindSafe(...))` and returns `SaysoStatus` (`SAYSO_OK = 0`, `SAYSO_ERR_NULL = 1`, `SAYSO_ERR_INVALID_UTF8 = 2`, `SAYSO_ERR_INVALID_ARG = 3`, `SAYSO_ERR_PANIC = -1`). `[profile.release]` sets `panic = "unwind"`. Swift wrappers never trap on FFI errors: `RustCore.ok(_:_:)` logs once per entry point and falls back safely.
 - **Borrowed inputs:** strings pass `(const uint8_t *ptr, size_t len)` UTF-8 views; audio passes `(const float *ptr, size_t len)` or in-place `(float *ptr, size_t len)`. `(NULL, 0)` is treated as an empty slice; `(NULL, >0)` returns `SAYSO_ERR_NULL`.
 - **Caller-owned output buffers (audio hot path):** `sayso_audio_high_pass_process`, `sayso_audio_frame_energies`, `sayso_audio_compact`, and `sayso_audio_prepare` write directly into Swift-owned `Array(unsafeUninitializedCapacity:)` buffers with zero Rust audio heap allocation and zero extra copies.
-- **Rust-owned outputs (strings/bytes/lists):** returned via `SaysoBuf`, `SaysoF32Buf`, or `SaysoStrList` and freed by the caller via `sayso_buf_free`, `sayso_f32_buf_free`, or `sayso_str_list_free`.
+- **Rust-owned outputs (strings/bytes/lists):** returned via `SaysoBuf` or `SaysoStrList` and freed by the caller via `sayso_buf_free` or `sayso_str_list_free`.
 - **Stack value structs:** `SaysoHighPass` and `SaysoTapGesture` are `#[repr(C)]` value structs owned directly by Swift on the stack.
 - **`unsafe` scope:** all `unsafe` blocks are confined to `core/src/ffi.rs` and limited to four operations: reconstructing borrowed slices (`from_raw_parts` / `from_raw_parts_mut`) after null checks, dereferencing non-null out-pointers and `#[repr(C)]` state pointers, and dropping Rust-allocated buffers in `sayso_*_free` via `Vec::from_raw_parts`.
 

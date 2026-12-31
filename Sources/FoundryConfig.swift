@@ -74,7 +74,7 @@ enum FoundryConfig {
     static func isStreamingModel(_ model: String) -> Bool {
         var out = false
         let rc = RustCore.withUTF8(model) { p, n in sayso_foundry_is_streaming_model(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_is_streaming_model") else { return false }
         return out
     }
 
@@ -85,7 +85,7 @@ enum FoundryConfig {
     static func protocolForDeployment(modelName: String) -> FoundryProtocol {
         var code: UInt8 = 0
         let rc = RustCore.withUTF8(modelName) { p, n in sayso_foundry_protocol_for_deployment(p, n, &code) }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_protocol_for_deployment") else { return .openaiAudio }
         return FoundryProtocol(rawCode: code)
     }
 
@@ -97,8 +97,7 @@ enum FoundryConfig {
         var has = false
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(input) { p, n in sayso_foundry_deployment_name(p, n, &has, &out) }
-        precondition(rc == SAYSO_OK.rawValue)
-        guard has else { sayso_buf_free(out); return nil }
+        guard RustCore.ok(rc, "sayso_foundry_deployment_name"), has else { sayso_buf_free(out); return nil }
         return RustCore.takeString(out)
     }
 
@@ -109,7 +108,7 @@ enum FoundryConfig {
                 sayso_foundry_has_non_empty_subdomain(hp, hn, sp, sn, &out)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_has_non_empty_subdomain") else { return false }
         return out
     }
 
@@ -123,7 +122,7 @@ enum FoundryConfig {
                 }
             }
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_is_allowed_azure_url") else { return false }
         return out
     }
 
@@ -137,7 +136,7 @@ enum FoundryConfig {
                 sayso_foundry_is_stt_deployment(mp, mn, kvp, kvn, &out)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_is_stt_deployment") else { return false }
         return out
     }
 
@@ -149,7 +148,11 @@ enum FoundryConfig {
             sayso_foundry_parse_deployments(raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
                                             &list, &hasNext, &nextBuf)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_parse_deployments") else {
+            sayso_str_list_free(list)
+            sayso_buf_free(nextBuf)
+            return ([], nil)
+        }
         let flat = RustCore.takeStringList(list)
         let nextLink: String?
         if hasNext { nextLink = RustCore.takeString(nextBuf) } else { sayso_buf_free(nextBuf); nextLink = nil }
@@ -169,8 +172,7 @@ enum FoundryConfig {
         var has = false
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(input) { p, n in sayso_foundry_resource_name(p, n, &has, &out) }
-        precondition(rc == SAYSO_OK.rawValue)
-        guard has else { sayso_buf_free(out); return nil }
+        guard RustCore.ok(rc, "sayso_foundry_resource_name"), has else { sayso_buf_free(out); return nil }
         return RustCore.takeString(out)
     }
 
@@ -190,7 +192,7 @@ enum FoundryConfig {
     static func definition(model: String) -> Data {
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(model) { p, n in sayso_foundry_definition(p, n, &out) }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_definition") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -204,7 +206,7 @@ enum FoundryConfig {
             }
             return sayso_foundry_realtime_session_update(mp, mn, false, nil, 0, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_realtime_session_update") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -213,7 +215,7 @@ enum FoundryConfig {
         let rc = samples.withUnsafeBufferPointer { buf in
             sayso_foundry_realtime_audio_append(buf.baseAddress, buf.count, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_realtime_audio_append") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -237,7 +239,7 @@ enum FoundryConfig {
             sayso_foundry_parse_realtime_event(raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
                                                &kind, &payload)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_parse_realtime_event") else { sayso_buf_free(payload); return nil }
         switch kind {
         case 1: sayso_buf_free(payload); return .sessionCreated
         case 2: sayso_buf_free(payload); return .sessionUpdated
@@ -256,7 +258,7 @@ enum FoundryConfig {
         let rc = samples.withUnsafeBufferPointer { buf in
             sayso_foundry_pcm16(buf.baseAddress, buf.count, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_pcm16") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -265,7 +267,7 @@ enum FoundryConfig {
         let rc = samples.withUnsafeBufferPointer { buf in
             sayso_foundry_wav(buf.baseAddress, buf.count, UInt32(max(0, sampleRate)), &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_wav") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -280,7 +282,7 @@ enum FoundryConfig {
                 }
             }
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_multipart") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -298,7 +300,7 @@ enum FoundryConfig {
                                                       false, nil, 0, bp, bn, &out)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_openai_multipart") else { sayso_buf_free(out); return Data() }
         return RustCore.takeData(out)
     }
 
@@ -308,8 +310,7 @@ enum FoundryConfig {
         let rc = data.withUnsafeBytes { raw in
             sayso_foundry_transcript_from_response(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &has, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
-        guard has else { sayso_buf_free(out); return nil }
+        guard RustCore.ok(rc, "sayso_foundry_transcript_from_response"), has else { sayso_buf_free(out); return nil }
         return RustCore.takeString(out)
     }
 
@@ -319,8 +320,7 @@ enum FoundryConfig {
         let rc = data.withUnsafeBytes { raw in
             sayso_foundry_openai_transcript_from_response(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &has, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
-        guard has else { sayso_buf_free(out); return nil }
+        guard RustCore.ok(rc, "sayso_foundry_openai_transcript_from_response"), has else { sayso_buf_free(out); return nil }
         return RustCore.takeString(out)
     }
 
@@ -330,7 +330,7 @@ enum FoundryConfig {
             sayso_foundry_error_reason(Int32(status), raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
                                        proto.rawCode, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue)
+        guard RustCore.ok(rc, "sayso_foundry_error_reason") else { sayso_buf_free(out); return "HTTP \(status)" }
         return RustCore.takeString(out)
     }
 }

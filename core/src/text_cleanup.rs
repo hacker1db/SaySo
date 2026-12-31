@@ -3,12 +3,16 @@
 //!
 //! Pure safe Rust (`#[forbid(unsafe_code)]`), zero external crates, zero lazy regex compilation.
 
+use crate::unicode::{
+    case_fold_char, case_fold_string, is_decimal_digit, is_foundation_horiz_ws,
+    is_foundation_trim_ws, is_icu_letter_or_number, is_icu_regex_word, is_unicode_mark,
+    match_case_folded,
+};
+
 const PLAIN_FILLERS: &[&str] = &[
     "um", "Um", "umm", "Umm", "uh", "Uhh", "uhh", "Uh", "er", "Er", "erm", "Erm", "ah", "Ah",
     "hmm", "Hmm",
 ];
-// Order longest-first per prefix isn't required because lookahead checks `[\s.?!—]` after optional `[,…]+`,
-// so matching against exact candidate list in any order yields the same match at each position.
 const UNIT_FILLERS: &[&str] = &["hm", "Hm", "mm", "Mm"];
 
 const LEGITIMATE_REPEATS: &[&str] = &[
@@ -29,23 +33,16 @@ const JOIN_LOWERCASE: &[&str] = &[
     "me", "us", "them", "all", "some",
 ];
 
-/// Matches ICU regex `\s` (Unicode White_Space plus ASCII whitespace; matches `char::is_whitespace`).
+/// Matches ICU regex `\s` (Unicode White_Space plus ASCII whitespace).
 #[inline]
 pub(crate) fn is_ws(c: char) -> bool {
     c.is_whitespace()
 }
 
 /// Matches ICU regex `[\p{L}\p{N}]` (Unicode Letter or Number).
-/// Note: Rust's `char::is_alphanumeric()` is `Alphabetic || Numeric`; we verify parity against ICU on Unicode edge cases.
 #[inline]
 pub(crate) fn is_unicode_word(c: char) -> bool {
-    c.is_alphanumeric()
-}
-
-/// Matches ICU regex `\w` (default NSRegularExpression mode: Unicode Letter, Number, Mark, Connector_Punctuation / `_`).
-#[inline]
-fn is_regex_w(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    is_icu_letter_or_number(c)
 }
 
 /// Preceding character allowed before a filler: `[\s,.;:!?—(]`
@@ -67,13 +64,11 @@ fn strip_fillers(s: &str) -> String {
     let mut i = 0;
     let bytes = s.as_bytes();
     while i < bytes.len() {
-        // Quick byte check: all fillers start with ASCII u,U,e,E,a,A,h,H,m,M.
         let b = bytes[i];
         if matches!(
             b,
             b'u' | b'U' | b'e' | b'E' | b'a' | b'A' | b'h' | b'H' | b'm' | b'M'
         ) {
-            // Check lookbehind: `(?<=[\s,.;:!?—(])`
             if let Some(prev) = s[..i].chars().next_back() {
                 if is_filler_before(prev) {
                     if let Some(match_end) = try_match_filler(s, i, prev) {
@@ -93,7 +88,6 @@ fn strip_fillers(s: &str) -> String {
 fn try_match_filler(s: &str, pos: usize, prev: char) -> Option<usize> {
     let rest = &s[pos..];
 
-    // Check plain fillers first.
     for &f in PLAIN_FILLERS {
         if rest.starts_with(f) {
             if let Some(end) = finish_filler(s, pos + f.len()) {
@@ -102,7 +96,7 @@ fn try_match_filler(s: &str, pos: usize, prev: char) -> Option<usize> {
         }
     }
 
-    // Check unit fillers (`hm`, `Hm`, `mm`, `Mm`) with negative lookbehind `(?<![0-9]\s)`.
+    // Negative lookbehind `(?<![0-9]\s)` for unit fillers (`hm`, `Hm`, `mm`, `Mm`).
     let preceded_by_digit_ws = if is_ws(prev) {
         let before_prev_end = pos - prev.len_utf8();
         s[..before_prev_end]
@@ -143,18 +137,32 @@ fn finish_filler(s: &str, mut end: usize) -> Option<usize> {
     }
 }
 
-/// Matches `[A-Za-z][A-Za-z'’]*` starting at `pos`, returning end byte offset.
+/// Characters matched by ICU `(?i)[A-Za-z]` (`A-Z`, `a-z`, `ſ` U+017F, `K` U+212A).
+#[inline]
+fn is_repeat_letter(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, 'ſ' | 'K')
+}
+
+/// Single-char case fold for `[A-Za-z'’]` + `ſ`/`K`.
+#[inline]
+fn fold_repeat_char(c: char) -> char {
+    match c {
+        'ſ' => 's',
+        'K' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
+}
+
+/// Matches `(?i)[A-Za-z][A-Za-z'’]*` starting at `pos`, returning end byte offset.
 fn match_repeat_word(s: &str, pos: usize) -> Option<usize> {
-    let b = s.as_bytes();
-    if pos >= b.len() || !b[pos].is_ascii_alphabetic() {
+    let first = s[pos..].chars().next()?;
+    if !is_repeat_letter(first) {
         return None;
     }
-    let mut i = pos + 1;
-    while i < b.len() {
-        if b[i].is_ascii_alphabetic() || b[i] == b'\'' {
-            i += 1;
-        } else if s[i..].starts_with('’') {
-            i += '’'.len_utf8();
+    let mut i = pos + first.len_utf8();
+    while let Some(c) = s[i..].chars().next() {
+        if is_repeat_letter(c) || c == '\'' || c == '’' {
+            i += c.len_utf8();
         } else {
             break;
         }
@@ -162,25 +170,32 @@ fn match_repeat_word(s: &str, pos: usize) -> Option<usize> {
     Some(i)
 }
 
-/// Checks if `pos` is a regex `\b` word boundary in `s`.
+/// Checks if `pos` is an ICU regex `\b` word boundary in `s` (`\w` includes Marks `\p{M}`).
 #[inline]
 fn is_word_boundary(s: &str, pos: usize) -> bool {
-    let prev_w = s[..pos].chars().next_back().is_some_and(is_regex_w);
-    let next_w = s[pos..].chars().next().is_some_and(is_regex_w);
+    let prev_w = s[..pos].chars().next_back().is_some_and(is_icu_regex_word);
+    let next_w = s[pos..].chars().next().is_some_and(is_icu_regex_word);
     prev_w != next_w
 }
 
-/// Case-insensitive comparison of two slices containing only ASCII letters, apostrophes, and whitespace.
-fn eq_ignore_case_phrase(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
+/// Matches `unit` case-insensitively at `s[pos..]`, returning the end byte offset in `s`.
+/// Handles ASCII fast path plus single-char folds (`ſ` <-> `s`, `K` <-> `k`) whose UTF-8 lengths differ.
+fn match_repeat_unit(s: &str, pos: usize, unit: &str) -> Option<usize> {
+    if unit.is_ascii() {
+        let end = pos + unit.len();
+        if end <= s.len() && s.is_char_boundary(end) && s.as_bytes()[pos..end].is_ascii() {
+            return s[pos..end].eq_ignore_ascii_case(unit).then_some(end);
+        }
     }
-    // Every char in `a` is ASCII letter, `'`, `’`, or whitespace.
-    // ASCII letters fold via `to_ascii_lowercase`; all other bytes (including UTF-8 whitespace and `’`)
-    // have no ASCII case variants and must match byte-for-byte.
-    a.bytes()
-        .zip(b.bytes())
-        .all(|(x, y)| x.eq_ignore_ascii_case(&y))
+    let mut cur = pos;
+    for uc in unit.chars() {
+        let sc = s[cur..].chars().next()?;
+        if fold_repeat_char(sc) != fold_repeat_char(uc) {
+            return None;
+        }
+        cur += sc.len_utf8();
+    }
+    Some(cur)
 }
 
 /// Step 2 of `tidy`: collapse immediate repeats of `n` words (`n` in 3, 2, 1).
@@ -189,10 +204,10 @@ fn eq_ignore_case_phrase(a: &str, b: &str) -> bool {
 fn collapse_repeats(s: &str, n: usize) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
-    let bytes = s.as_bytes();
 
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() && is_word_boundary(s, i) {
+    while i < s.len() {
+        let ch = s[i..].chars().next().unwrap();
+        if is_repeat_letter(ch) && is_word_boundary(s, i) {
             if let Some((unit_end, match_end)) = match_repeat_at(s, i, n) {
                 let unit = &s[i..unit_end];
                 let whole = &s[i..match_end];
@@ -201,14 +216,11 @@ fn collapse_repeats(s: &str, n: usize) -> String {
                     i = match_end;
                     continue;
                 }
-                // Match was skipped by Swift's `continue`, so keep `whole` intact and advance past it
-                // (NSRegularExpression non-overlapping matches never start inside an already-matched span).
                 out.push_str(whole);
                 i = match_end;
                 continue;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -216,9 +228,7 @@ fn collapse_repeats(s: &str, n: usize) -> String {
 }
 
 /// Attempts to match `(<phrase>)(?:[,…-]*\s+\1)+\b` starting at `start`.
-/// Handles backtracking of trailing apostrophes on the last word of `<phrase>` when needed for `\b`.
 fn match_repeat_at(s: &str, start: usize, n: usize) -> Option<(usize, usize)> {
-    // Parse n words separated by `\s+`.
     let mut cur = start;
     let mut last_word_start = start;
     for w in 0..n {
@@ -240,11 +250,9 @@ fn match_repeat_at(s: &str, start: usize, n: usize) -> Option<(usize, usize)> {
     }
     let full_unit_end = cur;
 
-    // Usually `full_unit_end` works directly; only if the last word has trailing `'`/`’` could regex backtrack.
     let mut unit_end = full_unit_end;
     loop {
         let unit = &s[start..unit_end];
-        // Greedily consume one or more `(?:[,…-]*\s+\1)` repetitions.
         let mut pos = unit_end;
         let mut reps = 0usize;
         let mut last_boundary_end: Option<usize> = None;
@@ -263,8 +271,7 @@ fn match_repeat_at(s: &str, start: usize, n: usize) -> Option<(usize, usize)> {
             }
         }
 
-        // Backtrack one character from the last word (only possible if it's longer than 1 byte).
-        if unit_end <= last_word_start + 1 {
+        if unit_end <= last_word_start {
             return None;
         }
         let prev_ch = s[..unit_end].chars().next_back()?;
@@ -276,7 +283,6 @@ fn match_repeat_at(s: &str, start: usize, n: usize) -> Option<(usize, usize)> {
 }
 
 fn match_sep_and_unit(s: &str, mut pos: usize, unit: &str) -> Option<usize> {
-    // [,…-]*
     while let Some(c) = s[pos..].chars().next() {
         if c == ',' || c == '…' || c == '-' {
             pos += c.len_utf8();
@@ -284,7 +290,6 @@ fn match_sep_and_unit(s: &str, mut pos: usize, unit: &str) -> Option<usize> {
             break;
         }
     }
-    // \s+
     let ws_start = pos;
     while let Some(c) = s[pos..].chars().next() {
         if is_ws(c) {
@@ -296,20 +301,13 @@ fn match_sep_and_unit(s: &str, mut pos: usize, unit: &str) -> Option<usize> {
     if pos == ws_start {
         return None;
     }
-    // \1 (case-insensitive)
-    let end = pos + unit.len();
-    if end <= s.len() && s.is_char_boundary(end) && eq_ignore_case_phrase(&s[pos..end], unit) {
-        Some(end)
-    } else {
-        None
-    }
+    match_repeat_unit(s, pos, unit)
 }
 
 fn should_keep_repeat(unit: &str, whole: &str, n: usize) -> bool {
     if n == 1 && LEGITIMATE_REPEATS.iter().any(|&w| w.eq_ignore_ascii_case(unit)) {
         return true;
     }
-    // Split `whole` by `{ !$0.isLetter && $0 != "'" && $0 != "’" }`, omitting empty tokens.
     let mut saw_token = false;
     let mut all_titlecase = true;
     let mut tok_start: Option<usize> = None;
@@ -336,7 +334,6 @@ fn should_keep_repeat(unit: &str, whole: &str, n: usize) -> bool {
             }
         }
     }
-    // In Swift `[].allSatisfy(...)` is true, though `whole` always has at least one token.
     !saw_token || all_titlecase
 }
 
@@ -553,23 +550,37 @@ pub fn tidy(text: &str) -> String {
     s = remove_stray_period_after_end(&s);
     let trimmed_start = strip_leading_punct_and_ws(&s);
     let collapsed = collapse_whitespace_runs(trimmed_start);
-    let trimmed = collapsed.trim();
+    let trimmed = collapsed.trim_matches(is_foundation_trim_ws);
     capitalize_sentences(trimmed)
+}
+
+/// Finds `"=>"` matching Swift's grapheme-aware `range(of: "=>")` (skips `=>` when `>` has a following combining mark).
+fn find_arrow_grapheme(s: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(rel) = s[offset..].find("=>") {
+        let pos = offset + rel;
+        let after = pos + 2;
+        if !s[after..].chars().next().is_some_and(is_unicode_mark) {
+            return Some(pos);
+        }
+        offset = after;
+    }
+    None
 }
 
 /// Parses custom word rules (`spoken => written`, `#` comments ignored).
 pub fn custom_rules(rules: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in split_newlines(rules) {
-        let trimmed = line.trim_matches(is_horizontal_ws);
+        let trimmed = line.trim_matches(is_foundation_horiz_ws);
         if trimmed.starts_with('#') {
             continue;
         }
-        let Some(arrow) = trimmed.find("=>") else {
+        let Some(arrow) = find_arrow_grapheme(trimmed) else {
             continue;
         };
-        let from = trimmed[..arrow].trim_matches(is_horizontal_ws);
-        let to = trimmed[arrow + 2..].trim_matches(is_horizontal_ws);
+        let from = trimmed[..arrow].trim_matches(is_foundation_horiz_ws);
+        let to = trimmed[arrow + 2..].trim_matches(is_foundation_horiz_ws);
         if !from.is_empty() {
             out.push((from.to_string(), to.to_string()));
         }
@@ -577,22 +588,7 @@ pub fn custom_rules(rules: &str) -> Vec<(String, String)> {
     out
 }
 
-fn is_horizontal_ws(c: char) -> bool {
-    matches!(
-        c,
-        ' ' | '\t'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-    )
-}
-
 fn split_newlines(s: &str) -> Vec<&str> {
-    // Matches Swift `split(whereSeparator: \.isNewline)` (omitting empty subsequences).
-    // Note: `\r\n` is one Character in Swift; omitting empty subsequences makes splitting on individual newline scalars identical.
     s.split(|c: char| {
         matches!(
             c,
@@ -603,7 +599,8 @@ fn split_newlines(s: &str) -> Vec<&str> {
     .collect()
 }
 
-/// Applies custom word rules sequentially (case-insensitive, whole words, spaces match `\s+`).
+/// Applies custom word rules sequentially (full Unicode case-insensitive, whole words;
+/// spaces in a rule match a single literal space, matching original Swift behavior).
 pub fn apply_custom_words(text: &str, rules: &str) -> String {
     let parsed = custom_rules(rules);
     if parsed.is_empty() || text.is_empty() {
@@ -617,8 +614,8 @@ pub fn apply_custom_words(text: &str, rules: &str) -> String {
 }
 
 fn apply_one_custom_rule(s: &str, from: &str, to: &str) -> String {
-    let pat_chars: Vec<char> = from.chars().collect();
-    if pat_chars.is_empty() {
+    let folded_pat = case_fold_string(from);
+    if folded_pat.is_empty() {
         return s.to_string();
     }
 
@@ -628,7 +625,7 @@ fn apply_one_custom_rule(s: &str, from: &str, to: &str) -> String {
         // Lookbehind `(?<![\p{L}\p{N}])`
         let prev_is_word = s[..i].chars().next_back().is_some_and(is_unicode_word);
         if !prev_is_word {
-            if let Some(end) = match_literal_ci(s, i, &pat_chars) {
+            if let Some(end) = match_case_folded(s, i, &folded_pat) {
                 // Lookahead `(?![\p{L}\p{N}])`
                 let next_is_word = s[end..].chars().next().is_some_and(is_unicode_word);
                 if !next_is_word {
@@ -643,30 +640,6 @@ fn apply_one_custom_rule(s: &str, from: &str, to: &str) -> String {
         i += ch.len_utf8();
     }
     out
-}
-
-fn match_literal_ci(s: &str, pos: usize, pat: &[char]) -> Option<usize> {
-    let mut cur = pos;
-    for &pat_ch in pat {
-        let text_ch = s[cur..].chars().next()?;
-        if !chars_eq_case_insensitive(text_ch, pat_ch) {
-            return None;
-        }
-        cur += text_ch.len_utf8();
-    }
-    Some(cur)
-}
-
-#[inline]
-fn chars_eq_case_insensitive(a: char, b: char) -> bool {
-    if a == b {
-        return true;
-    }
-    if a.is_ascii() && b.is_ascii() {
-        return a.eq_ignore_ascii_case(&b);
-    }
-    // Unicode simple case folding via lowercase iterator comparison.
-    a.to_lowercase().eq(b.to_lowercase())
 }
 
 pub fn custom_words_idempotent(rules: &str) -> bool {
@@ -755,17 +728,33 @@ fn is_cue_punct(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | ',' | ';' | '—')
 }
 
-/// Checks if `s[pos..]` starts with ASCII `pat` case-insensitively, returning end offset.
-fn match_ascii_ci(s: &str, pos: usize, pat: &str) -> Option<usize> {
+/// Checks if `s[pos..]` matches lowercase ASCII `pat` under Unicode case folding (fast path for ASCII).
+fn match_ci_ascii_pat(s: &str, pos: usize, pat: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
     let end = pos + pat.len();
-    if end <= s.len()
-        && s.is_char_boundary(end)
-        && s[pos..end].eq_ignore_ascii_case(pat)
-    {
-        Some(end)
-    } else {
-        None
+    if end <= bytes.len() && bytes[pos..end].is_ascii() {
+        return s[pos..end].eq_ignore_ascii_case(pat).then_some(end);
     }
+    // Non-ASCII fallback (e.g., `ſ` folding to `s`, `ﬁ` folding to `fi`).
+    let pat_bytes = pat.as_bytes();
+    let mut cur = pos;
+    let mut pi = 0usize;
+    while pi < pat_bytes.len() {
+        let ch = s[cur..].chars().next()?;
+        let folded = case_fold_char(ch);
+        let slice = folded.as_slice();
+        if pi + slice.len() > pat_bytes.len() {
+            return None;
+        }
+        for (j, &fc) in slice.iter().enumerate() {
+            if !fc.is_ascii() || (fc as u8) != pat_bytes[pi + j] {
+                return None;
+            }
+        }
+        pi += slice.len();
+        cur += ch.len_utf8();
+    }
+    Some(cur)
 }
 
 struct CueMatch {
@@ -776,13 +765,12 @@ struct CueMatch {
 }
 
 /// Finds first match of `(?i)(^|[.!?,;—]\s*)(scratch that|delete that|strike that)\s*([.!?,;—]+|$)`
-/// starting at or after `from`.
+/// starting at or after `from`. Matches `^` at `pos == from`, matching `NSRegularExpression` default anchoring.
 fn find_clause_cue(s: &str, from: usize) -> Option<CueMatch> {
     let mut pos = from;
     while pos <= s.len() {
-        // Branch 1: `^` (only at pos == 0)
-        if pos == 0 {
-            if let Some(m) = try_cue_after_lead(s, 0, 0) {
+        if pos == from {
+            if let Some(m) = try_cue_after_lead(s, pos, pos) {
                 return Some(m);
             }
         }
@@ -790,7 +778,6 @@ fn find_clause_cue(s: &str, from: usize) -> Option<CueMatch> {
             break;
         }
         let ch = s[pos..].chars().next().unwrap();
-        // Branch 2: `[.!?,;—]\s*`
         if is_cue_punct(ch) {
             let mut j = pos + ch.len_utf8();
             while let Some(nc) = s[j..].chars().next() {
@@ -811,7 +798,7 @@ fn find_clause_cue(s: &str, from: usize) -> Option<CueMatch> {
 
 fn try_cue_after_lead(s: &str, lead_start: usize, cue_start: usize) -> Option<CueMatch> {
     for &phrase in CUE_PHRASES {
-        if let Some(mut end) = match_ascii_ci(s, cue_start, phrase) {
+        if let Some(mut end) = match_ci_ascii_pat(s, cue_start, phrase) {
             while let Some(c) = s[end..].chars().next() {
                 if is_ws(c) {
                     end += c.len_utf8();
@@ -819,7 +806,6 @@ fn try_cue_after_lead(s: &str, lead_start: usize, cue_start: usize) -> Option<Cu
                     break;
                 }
             }
-            // Must end with `[.!?,;—]+` or `$` (greedy).
             let punct_start = end;
             while let Some(c) = s[end..].chars().next() {
                 if is_cue_punct(c) {
@@ -858,76 +844,130 @@ enum EntityKind {
     Number,
 }
 
-fn match_entity(s: &str, pos: usize, kind: EntityKind) -> Option<usize> {
+/// Small stack-allocated list of candidate entity end offsets in regex backtracking order (longest first).
+struct EntityEnds {
+    buf: [usize; 6],
+    len: usize,
+}
+
+impl EntityEnds {
+    fn new() -> Self {
+        Self {
+            buf: [0; 6],
+            len: 0,
+        }
+    }
+
+    fn push_unique(&mut self, end: usize) {
+        if self.len < self.buf.len() && !self.buf[..self.len].contains(&end) {
+            self.buf[self.len] = end;
+            self.len += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        &self.buf[..self.len]
+    }
+}
+
+fn match_entity_ends(s: &str, pos: usize, kind: EntityKind) -> EntityEnds {
+    let mut ends = EntityEnds::new();
     match kind {
         EntityKind::Day => {
             for &d in DAYS {
-                if let Some(end) = match_ascii_ci(s, pos, d) {
-                    return Some(end);
+                if let Some(end) = match_ci_ascii_pat(s, pos, d) {
+                    ends.push_unique(end);
+                    break;
                 }
             }
-            None
         }
         EntityKind::Month => {
             let rest = &s[pos..];
             for &m in MONTHS {
                 if rest.starts_with(m) {
-                    return Some(pos + m.len());
+                    ends.push_unique(pos + m.len());
+                    break;
                 }
             }
-            None
         }
-        EntityKind::Number => match_number_entity(s, pos),
+        EntityKind::Number => match_number_entity_ends(s, pos, &mut ends),
+    }
+    ends
+}
+
+fn try_meridiem_after(s: &str, pos: usize, ends: &mut EntityEnds) {
+    let after_ws = match s[pos..].chars().next() {
+        Some(c) if is_ws(c) => pos + c.len_utf8(),
+        _ => pos,
+    };
+    if after_ws != pos {
+        for &mer in MERIDIEMS {
+            if let Some(end) = match_ci_ascii_pat(s, after_ws, mer) {
+                ends.push_unique(end);
+            }
+        }
+    }
+    for &mer in MERIDIEMS {
+        if let Some(end) = match_ci_ascii_pat(s, pos, mer) {
+            ends.push_unique(end);
+        }
     }
 }
 
-/// Matches `(?:\d+(?:[:.]\d+)?(?:\s?(?i:am|pm|a\.m\.|p\.m\.))?|(?i:zero|one|...))`
-fn match_number_entity(s: &str, pos: usize) -> Option<usize> {
-    let first = s[pos..].chars().next()?;
-    if first.is_ascii_digit() {
-        let mut cur = pos + 1;
-        while cur < s.len() && s.as_bytes()[cur].is_ascii_digit() {
-            cur += 1;
-        }
-        // Optional `[:.]\d+`
-        if cur + 1 < s.len()
-            && matches!(s.as_bytes()[cur], b':' | b'.')
-            && s.as_bytes()[cur + 1].is_ascii_digit()
-        {
-            cur += 2;
-            while cur < s.len() && s.as_bytes()[cur].is_ascii_digit() {
-                cur += 1;
-            }
-        }
-        // Optional `\s?(?i:am|pm|a\.m\.|p\.m\.)`
-        let after_ws = if let Some(c) = s[cur..].chars().next() {
-            if is_ws(c) {
-                cur + c.len_utf8()
+/// Generates all candidate end positions of
+/// `(?:\d+(?:[:.]\d+)?(?:\s?(?i:am|pm|a\.m\.|p\.m\.))?|(?i:zero|one|...))`
+/// in regex backtracking order (with meridiem, without meridiem, and without decimal part).
+fn match_number_entity_ends(s: &str, pos: usize, ends: &mut EntityEnds) {
+    let Some(first) = s[pos..].chars().next() else {
+        return;
+    };
+    if is_decimal_digit(first) {
+        let mut int_end = pos + first.len_utf8();
+        while let Some(c) = s[int_end..].chars().next() {
+            if is_decimal_digit(c) {
+                int_end += c.len_utf8();
             } else {
-                cur
+                break;
             }
-        } else {
-            cur
-        };
-        for &mer in MERIDIEMS {
-            if let Some(end) = match_ascii_ci(s, after_ws, mer) {
-                return Some(end);
-            }
-            if after_ws != cur {
-                if let Some(end) = match_ascii_ci(s, cur, mer) {
-                    return Some(end);
+        }
+
+        // Check optional `[:.]\d+`
+        let mut dec_end: Option<usize> = None;
+        if int_end < s.len() && matches!(s.as_bytes()[int_end], b':' | b'.') {
+            let after_sep = int_end + 1;
+            if let Some(d0) = s[after_sep..].chars().next() {
+                if is_decimal_digit(d0) {
+                    let mut cur = after_sep + d0.len_utf8();
+                    while let Some(c) = s[cur..].chars().next() {
+                        if is_decimal_digit(c) {
+                            cur += c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    dec_end = Some(cur);
                 }
             }
         }
-        return Some(cur);
+
+        if let Some(de) = dec_end {
+            try_meridiem_after(s, de, ends);
+            ends.push_unique(de);
+            // Backtrack `[:.]\d+` (e.g., `4.5b` or `4:30x` where full decimal fails word boundary,
+            // so regex backtracks to integer `4` before `.` or `:`).
+            ends.push_unique(int_end);
+        } else {
+            try_meridiem_after(s, int_end, ends);
+            ends.push_unique(int_end);
+        }
+        return;
     }
 
     for &w in NUMBER_WORDS {
-        if let Some(end) = match_ascii_ci(s, pos, w) {
-            return Some(end);
+        if let Some(end) = match_ci_ascii_pat(s, pos, w) {
+            ends.push_unique(end);
         }
     }
-    None
 }
 
 /// Matches the connector between two same-kind entities:
@@ -953,7 +993,7 @@ fn match_entity_connector(s: &str, pos: usize) -> Option<usize> {
                 }
             }
             for &cue in PUNCT_CUES {
-                if let Some(after_cue) = match_ascii_ci(s, cur, cue) {
+                if let Some(after_cue) = match_ci_ascii_pat(s, cur, cue) {
                     if let Some(end) = finish_connector(s, after_cue, true) {
                         return Some(end);
                     }
@@ -973,7 +1013,7 @@ fn match_entity_connector(s: &str, pos: usize) -> Option<usize> {
     }
     if cur > pos {
         for &cue in NO_PUNCT_CUES {
-            if let Some(after_cue) = match_ascii_ci(s, cur, cue) {
+            if let Some(after_cue) = match_ci_ascii_pat(s, cur, cue) {
                 if let Some(end) = finish_connector(s, after_cue, false) {
                     return Some(end);
                 }
@@ -993,7 +1033,6 @@ fn finish_connector(s: &str, pos: usize, allow_em_dash: bool) -> Option<usize> {
             break;
         }
     }
-    // Check optional punctuation (`[,—]` or `,`), then `\s+`.
     if let Some(c) = s[cur..].chars().next() {
         if c == ',' || (allow_em_dash && c == '—') {
             let after_p = cur + c.len_utf8();
@@ -1010,7 +1049,6 @@ fn finish_connector(s: &str, pos: usize, allow_em_dash: bool) -> Option<usize> {
             }
         }
     }
-    // Without optional punctuation, the leading `\s*` + trailing `\s+` requires at least one whitespace char.
     if cur > pos {
         Some(cur)
     } else {
@@ -1025,20 +1063,27 @@ fn replace_same_kind_once(s: &str, kind: EntityKind) -> (String, bool) {
 
     while i < s.len() {
         let prev_is_word = s[..i].chars().next_back().is_some_and(is_unicode_word);
+        let mut matched: Option<(usize, usize)> = None;
         if !prev_is_word {
-            if let Some(e1_end) = match_entity(s, i, kind) {
+            let e1_ends = match_entity_ends(s, i, kind);
+            'outer: for &e1_end in e1_ends.as_slice() {
                 if let Some(e2_start) = match_entity_connector(s, e1_end) {
-                    if let Some(e2_end) = match_entity(s, e2_start, kind) {
+                    let e2_ends = match_entity_ends(s, e2_start, kind);
+                    for &e2_end in e2_ends.as_slice() {
                         let next_is_word = s[e2_end..].chars().next().is_some_and(is_unicode_word);
                         if !next_is_word {
-                            out.push_str(&s[e2_start..e2_end]);
-                            i = e2_end;
-                            changed = true;
-                            continue;
+                            matched = Some((e2_start, e2_end));
+                            break 'outer;
                         }
                     }
                 }
             }
+        }
+        if let Some((e2_start, e2_end)) = matched {
+            out.push_str(&s[e2_start..e2_end]);
+            i = e2_end;
+            changed = true;
+            continue;
         }
         let ch = s[i..].chars().next().unwrap();
         out.push(ch);
@@ -1058,11 +1103,11 @@ pub fn corrections(text: &str) -> String {
         let Some(m) = find_clause_cue(&s, from) else {
             break;
         };
-        if s[..m.cue_start].trim().is_empty() {
+        if s[..m.cue_start].trim_matches(is_foundation_trim_ws).is_empty() {
             from = m.end;
             continue;
         }
-        let lead_mark = s[m.lead_start..m.lead_end].trim_matches(is_horizontal_ws);
+        let lead_mark = s[m.lead_start..m.lead_end].trim_matches(is_foundation_horiz_ws);
         let before = if !lead_mark.is_empty() && matches!(lead_mark, "." | "!" | "?") {
             m.lead_start
         } else {
@@ -1093,7 +1138,7 @@ pub fn corrections(text: &str) -> String {
     s = remove_space_before_punct(&s);
     let stripped = strip_leading_punct_and_ws(&s);
     let collapsed = collapse_whitespace_runs(stripped);
-    capitalize_sentences(collapsed.trim())
+    capitalize_sentences(collapsed.trim_matches(is_foundation_trim_ws))
 }
 
 // MARK: Capitalization and joining
@@ -1138,7 +1183,6 @@ fn ends_with_abbreviation(s: &str) -> bool {
         return false;
     };
     let trimmed = last_token.trim_matches(|c: char| matches!(c, '(' | '"' | '“'));
-    // All abbreviations are pure ASCII, so an ASCII-only check is exact and allocation-free.
     ABBREVIATIONS
         .iter()
         .any(|&abbr| abbr.eq_ignore_ascii_case(trimmed))
@@ -1148,7 +1192,7 @@ fn ends_with_abbreviation(s: &str) -> bool {
 pub fn join(parts: &[&str]) -> String {
     let mut out = String::new();
     for &raw in parts {
-        let part = raw.trim();
+        let part = raw.trim_matches(is_foundation_trim_ws);
         if part.is_empty() {
             continue;
         }
@@ -1218,6 +1262,31 @@ mod tests {
         assert_eq!(tidy("It is 5 mm wide."), "It is 5 mm wide.");
         assert_eq!(tidy("The ER is busy tonight."), "The ER is busy tonight.");
         assert_eq!(tidy("Um, ER doctors are busy."), "ER doctors are busy.");
+    }
+
+    #[test]
+    fn number_backtracking_and_unicode_cases() {
+        assert_eq!(
+            corrections("Order 3, no, 4 amps please."),
+            "Order 4 amps please."
+        );
+        assert_eq!(
+            corrections("We had 5, no, 6 Americans."),
+            "We had 6 Americans."
+        );
+        assert_eq!(
+            corrections("I need 2, I mean 3 amplifiers."),
+            "I need 3 amplifiers."
+        );
+        assert_eq!(corrections("version 3, no, 4.5b"), "Version 4.5b");
+        assert_eq!(corrections("meet at 3:15, no, 4:30x"), "Meet at 4:30x");
+        assert_eq!(corrections("3, no, 4 a.m.x"), "4 a.m.x");
+        assert_eq!(corrections("scratch that,delete that. foo"), "Foo");
+
+        assert_eq!(tidy("go to cafe cafe\u{301}"), "Go to cafe cafe\u{301}");
+        assert_eq!(tidy("\u{200b}um yes\u{200b}"), "Um yes");
+        assert_eq!(apply_custom_words("die STRASSE hier", "straße => S"), "die S hier");
+        assert_eq!(apply_custom_words("ΟΔΟΣ x", "οδος => S"), "S x");
     }
 
     #[test]

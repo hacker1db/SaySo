@@ -14,7 +14,6 @@ typedef enum SaysoStatus {
     SAYSO_ERR_NULL = 1,
     SAYSO_ERR_INVALID_UTF8 = 2,
     SAYSO_ERR_INVALID_ARG = 3,
-    SAYSO_ERR_IO = 4,
     SAYSO_ERR_PANIC = -1,
 } SaysoStatus;
 
@@ -24,13 +23,6 @@ typedef struct SaysoBuf {
     size_t len;
     size_t cap;
 } SaysoBuf;
-
-/* Owned float buffer allocated by Rust. Release with sayso_f32_buf_free(). */
-typedef struct SaysoF32Buf {
-    float *ptr;
-    size_t len;
-    size_t cap;
-} SaysoF32Buf;
 
 /* Owned list of UTF-8 buffers allocated by Rust. Release with sayso_str_list_free(). */
 typedef struct SaysoStrList {
@@ -47,7 +39,6 @@ typedef struct SaysoStrView {
 
 uint32_t sayso_abi_version(void);
 void sayso_buf_free(SaysoBuf buf);
-void sayso_f32_buf_free(SaysoF32Buf buf);
 void sayso_str_list_free(SaysoStrList list);
 
 /* TextCleanup */

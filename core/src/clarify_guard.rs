@@ -6,6 +6,9 @@
 use std::collections::BTreeSet;
 
 use crate::text_cleanup::{is_unicode_word, is_ws};
+use crate::unicode::{
+    is_decimal_digit, is_foundation_trim_ws, is_icu_regex_word, is_unicode_mark,
+};
 
 pub const MIN_SIMILARITY: f64 = 0.55;
 pub const MAX_DROPPED_RUN: usize = 5;
@@ -38,9 +41,70 @@ const FIRST_PERSON_CONTRACTIONS: &[&str] = &[
     "I'm", "I’m", "I'll", "I’ll", "I've", "I’ve", "I'd", "I’d",
 ];
 
-#[inline]
-fn is_regex_w(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+/// Splits `text` on whitespace grapheme clusters (whitespace scalar plus any immediately
+/// following combining marks, matching Swift `String.split(whereSeparator: { $0.isWhitespace })`).
+fn split_ws_graphemes(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut tok_start: Option<usize> = None;
+    while i < text.len() {
+        let ch = text[i..].chars().next().unwrap();
+        if is_ws(ch) {
+            if let Some(st) = tok_start.take() {
+                out.push(&text[st..i]);
+            }
+            i += ch.len_utf8();
+            while let Some(mc) = text[i..].chars().next() {
+                if is_unicode_mark(mc) {
+                    i += mc.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        } else {
+            if tok_start.is_none() {
+                tok_start = Some(i);
+            }
+            i += ch.len_utf8();
+        }
+    }
+    if let Some(st) = tok_start {
+        out.push(&text[st..]);
+    }
+    out
+}
+
+/// Trims leading/trailing characters outside `keep_base`, while preserving combining marks
+/// attached to a kept base character (matching Foundation `CharacterSet.alphanumerics.inverted`
+/// / `letters.union(.decimalDigits).inverted` on decomposed Unicode strings).
+fn trim_to_base_with_marks<F>(s: &str, keep_base: F) -> &str
+where
+    F: Fn(char) -> bool,
+{
+    let mut start = None;
+    for (idx, c) in s.char_indices() {
+        if keep_base(c) {
+            start = Some(idx);
+            break;
+        }
+    }
+    let Some(start) = start else {
+        return "";
+    };
+    let tail = &s[start..];
+    let mut last_kept_end = 0usize;
+    let mut in_kept_cluster = false;
+    for (idx, c) in tail.char_indices() {
+        if keep_base(c) {
+            in_kept_cluster = true;
+            last_kept_end = idx + c.len_utf8();
+        } else if in_kept_cluster && is_unicode_mark(c) {
+            last_kept_end = idx + c.len_utf8();
+        } else {
+            in_kept_cluster = false;
+        }
+    }
+    &tail[..last_kept_end]
 }
 
 /// Splits text into sentence spans matching `[^.!?]+(?:[.!?]+["'”’)]*|$)`, trimmed and non-empty.
@@ -74,7 +138,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
                 }
             }
         }
-        let piece = text[start..i].trim();
+        let piece = text[start..i].trim_matches(is_foundation_trim_ws);
         if !piece.is_empty() {
             out.push(piece.to_string());
         }
@@ -143,26 +207,28 @@ pub fn pieces(text: &str, min_words: usize, max_words: usize) -> Vec<String> {
 }
 
 pub fn words(text: &str) -> Vec<String> {
-    text.split(is_ws)
-        .filter(|tok| !tok.is_empty() && tok.chars().any(is_unicode_word))
+    split_ws_graphemes(text)
+        .into_iter()
+        .filter(|tok| tok.chars().any(is_unicode_word))
         .map(str::to_string)
         .collect()
 }
 
 fn word_count(text: &str) -> usize {
-    text.split(is_ws)
-        .filter(|tok| !tok.is_empty() && tok.chars().any(is_unicode_word))
+    split_ws_graphemes(text)
+        .into_iter()
+        .filter(|tok| tok.chars().any(is_unicode_word))
         .count()
 }
 
 pub fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for tok in text.split(is_ws) {
-        if tok.is_empty() || !tok.chars().any(is_unicode_word) {
+    for tok in split_ws_graphemes(text) {
+        if !tok.chars().any(is_unicode_word) {
             continue;
         }
         let lowered = tok.to_lowercase();
-        let trimmed = lowered.trim_matches(|c: char| !is_unicode_word(c));
+        let trimmed = trim_to_base_with_marks(&lowered, is_unicode_word);
         if !trimmed.is_empty() {
             out.push(trimmed.to_string());
         }
@@ -232,20 +298,19 @@ pub fn kept(input: &[&str], output: &[&str]) -> Vec<bool> {
     flags
 }
 
-/// Every run of digits, with thousands commas removed (`1,000` -> `1000`), sorted.
+/// Every run of Unicode decimal digits (`Nd`), with thousands commas removed (`1,000` -> `1000`), sorted.
 pub fn digits(text: &str) -> Vec<String> {
-    // Strip `,` matching `(?<=\d),(?=\d{3}(?!\d))` where `\d` is Unicode decimal digit (ASCII + Nd).
     let chars: Vec<char> = text.chars().collect();
     let mut plain = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
         if c == ','
             && i > 0
-            && chars[i - 1].is_ascii_digit()
+            && is_decimal_digit(chars[i - 1])
             && i + 3 < chars.len()
-            && chars[i + 1].is_ascii_digit()
-            && chars[i + 2].is_ascii_digit()
-            && chars[i + 3].is_ascii_digit()
-            && (i + 4 >= chars.len() || !chars[i + 4].is_ascii_digit())
+            && is_decimal_digit(chars[i + 1])
+            && is_decimal_digit(chars[i + 2])
+            && is_decimal_digit(chars[i + 3])
+            && (i + 4 >= chars.len() || !is_decimal_digit(chars[i + 4]))
         {
             continue;
         }
@@ -255,7 +320,7 @@ pub fn digits(text: &str) -> Vec<String> {
     let mut runs = Vec::new();
     let mut cur = String::new();
     for c in plain.chars() {
-        if c.is_ascii_digit() {
+        if is_decimal_digit(c) {
             cur.push(c);
         } else if !cur.is_empty() {
             runs.push(std::mem::take(&mut cur));
@@ -272,11 +337,11 @@ pub fn digits(text: &str) -> Vec<String> {
 pub fn names(text: &str) -> Vec<String> {
     let mut out = BTreeSet::new();
     let mut sentence_start = true;
-    for raw in text.split(is_ws) {
-        if raw.is_empty() {
-            continue;
-        }
-        let word = raw.trim_matches(|c: char| !(c.is_alphabetic() || c.is_ascii_digit()));
+    for raw in split_ws_graphemes(text) {
+        let word = trim_to_base_with_marks(raw, |c| {
+            (c.is_alphabetic() && !is_unicode_mark(c) && !matches!(c, '\u{24B6}'..='\u{24E9}'))
+                || is_decimal_digit(c)
+        });
         let stem = word.replace("’s", "").replace("'s", "");
         if !sentence_start {
             let mut chars = stem.chars();
@@ -302,9 +367,9 @@ pub fn names(text: &str) -> Vec<String> {
 pub fn clean(reply: &str) -> String {
     let stripped = reply.replace("<dictation>", "").replace("</dictation>", "");
     stripped
-        .trim()
+        .trim_matches(is_foundation_trim_ws)
         .trim_matches(|c: char| matches!(c, '"' | '“' | '”'))
-        .trim()
+        .trim_matches(is_foundation_trim_ws)
         .to_string()
 }
 
@@ -312,8 +377,7 @@ fn starts_with_preamble(text: &str) -> bool {
     let lower_prefix: String = text.chars().take(20).flat_map(char::to_lowercase).collect();
     for &pat in PREAMBLE_PREFIXES {
         if let Some(rest) = lower_prefix.strip_prefix(pat) {
-            // Word boundary `\b` after the last character of `pat` (which is always ASCII letter).
-            let next_is_w = rest.chars().next().is_some_and(is_regex_w);
+            let next_is_w = rest.chars().next().is_some_and(is_icu_regex_word);
             if !next_is_w {
                 return true;
             }

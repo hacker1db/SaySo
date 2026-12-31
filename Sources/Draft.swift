@@ -11,27 +11,30 @@ enum Draft {
 
     static func save(_ text: String) {
         guard !text.isEmpty else { return }
-        _ = RustCore.withUTF8(folder.path) { fp, fl in
+        let rc = RustCore.withUTF8(folder.path) { fp, fl in
             RustCore.withUTF8(text) { tp, tl in
                 sayso_draft_save(fp, fl, tp, tl)
             }
         }
+        RustCore.ok(rc, "sayso_draft_save")
     }
 
     static func clear() {
-        _ = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_clear(fp, fl) }
+        let rc = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_clear(fp, fl) }
+        RustCore.ok(rc, "sayso_draft_clear")
     }
 
     /// Call once at launch, before any dictation: moves any live draft aside into `recovered-dictation.txt`.
     static func keepInterrupted() {
-        _ = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_keep_interrupted(fp, fl) }
+        let rc = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_keep_interrupted(fp, fl) }
+        RustCore.ok(rc, "sayso_draft_keep_interrupted")
     }
 
     static func recoverable() -> String? {
         var has = false
         var out = SaysoBuf(ptr: nil, len: 0, cap: 0)
         let rc = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_recoverable(fp, fl, &has, &out) }
-        guard rc == SAYSO_OK.rawValue, has else {
+        guard RustCore.ok(rc, "sayso_draft_recoverable"), has else {
             sayso_buf_free(out)
             return nil
         }
@@ -39,6 +42,7 @@ enum Draft {
     }
 
     static func clearRecoverable() {
-        _ = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_clear_recoverable(fp, fl) }
+        let rc = RustCore.withUTF8(folder.path) { fp, fl in sayso_draft_clear_recoverable(fp, fl) }
+        RustCore.ok(rc, "sayso_draft_clear_recoverable")
     }
 }

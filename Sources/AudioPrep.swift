@@ -37,7 +37,7 @@ enum AudioPrep {
         mutating func process(_ buffer: UnsafeMutableBufferPointer<Float>) {
             guard buffer.count > 0 else { return }
             let rc = sayso_audio_high_pass_process(&state, buffer.baseAddress, buffer.count)
-            precondition(rc == SAYSO_OK.rawValue, "sayso_audio_high_pass_process failed with \(rc)")
+            RustCore.ok(rc, "sayso_audio_high_pass_process")
         }
 
         mutating func process(_ samples: inout [Float]) {
@@ -62,8 +62,7 @@ enum AudioPrep {
             let rc = samples.withUnsafeBufferPointer { src in
                 sayso_audio_frame_energies(src.baseAddress, src.count, dst.baseAddress, frames, &written)
             }
-            precondition(rc == SAYSO_OK.rawValue, "sayso_audio_frame_energies failed with \(rc)")
-            initialized = written
+            initialized = RustCore.ok(rc, "sayso_audio_frame_energies") ? written : 0
         }
     }
 
@@ -74,7 +73,7 @@ enum AudioPrep {
         guard buffer.count > 0 else { return 0 }
         var out: Float = 0
         let rc = sayso_audio_rms(buffer.baseAddress, buffer.count, &out)
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_rms failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_rms") else { return 0 }
         return out
     }
 
@@ -85,7 +84,7 @@ enum AudioPrep {
         let rc = samples.withUnsafeBufferPointer { src in
             sayso_audio_peak_level(src.baseAddress, src.count, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_peak_level failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_peak_level") else { return 0 }
         return out
     }
 
@@ -95,7 +94,7 @@ enum AudioPrep {
         let rc = energies.withUnsafeBufferPointer { src in
             sayso_audio_has_speech(src.baseAddress, src.count, &out)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_has_speech failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_has_speech") else { return true }
         return out
     }
 
@@ -105,21 +104,26 @@ enum AudioPrep {
         let rc = energies.withUnsafeBufferPointer { src in
             sayso_audio_speech_threshold(src.baseAddress, src.count, &has, &threshold)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_speech_threshold failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_speech_threshold") else { return nil }
         return has ? threshold : nil
     }
 
     /// Speech (true) or not, per frame.
     static func speechMask(_ energies: [Float], hangover: Int = 0) -> [Bool] {
         guard !energies.isEmpty else { return [] }
+        var failed = false
         let bytes = Array<UInt8>(unsafeUninitializedCapacity: energies.count) { dst, initialized in
             let rc = energies.withUnsafeBufferPointer { src in
                 sayso_audio_speech_mask(src.baseAddress, src.count, max(0, hangover), dst.baseAddress)
             }
-            precondition(rc == SAYSO_OK.rawValue, "sayso_audio_speech_mask failed with \(rc)")
-            initialized = energies.count
+            if RustCore.ok(rc, "sayso_audio_speech_mask") {
+                initialized = energies.count
+            } else {
+                failed = true
+                initialized = 0
+            }
         }
-        return bytes.map { $0 != 0 }
+        return failed ? [Bool](repeating: false, count: energies.count) : bytes.map { $0 != 0 }
     }
 
     // MARK: Trim and compact
@@ -129,23 +133,29 @@ enum AudioPrep {
         let rc = energies.withUnsafeBufferPointer { src in
             sayso_audio_trim_range(src.baseAddress, src.count, max(0, count), &has, &lower, &upper)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_trim_range failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_trim_range") else { return nil }
         return has ? lower..<upper : nil
     }
 
     static func compact(_ samples: ArraySlice<Float>, mask: [Bool]) -> [Float] {
         guard !samples.isEmpty else { return [] }
         let maskBytes = mask.map { UInt8($0 ? 1 : 0) }
-        return Array<Float>(unsafeUninitializedCapacity: samples.count) { dst, initialized in
+        var failed = false
+        let out = Array<Float>(unsafeUninitializedCapacity: samples.count) { dst, initialized in
             var written = 0
             let rc = samples.withUnsafeBufferPointer { src in
                 maskBytes.withUnsafeBufferPointer { m in
                     sayso_audio_compact(src.baseAddress, src.count, m.baseAddress, m.count, dst.baseAddress, samples.count, &written)
                 }
             }
-            precondition(rc == SAYSO_OK.rawValue, "sayso_audio_compact failed with \(rc)")
-            initialized = written
+            if RustCore.ok(rc, "sayso_audio_compact") {
+                initialized = written
+            } else {
+                failed = true
+                initialized = 0
+            }
         }
+        return failed ? Array(samples) : out
     }
 
     // MARK: Chunking
@@ -155,7 +165,7 @@ enum AudioPrep {
         let rc = energies.withUnsafeBufferPointer { src in
             sayso_audio_plan_cut(src.baseAddress, src.count, minSeconds, maxSeconds, &has, &cut)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_plan_cut failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_plan_cut") else { return nil }
         return has ? cut : nil
     }
 
@@ -164,7 +174,7 @@ enum AudioPrep {
         let rc = energies.withUnsafeBufferPointer { src in
             sayso_audio_ends_in_pause(src.baseAddress, src.count, max(0, frames), &out)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_ends_in_pause failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_ends_in_pause") else { return false }
         return out
     }
 
@@ -177,7 +187,7 @@ enum AudioPrep {
                 sayso_audio_normalization_gain(src.baseAddress, src.count, eng.baseAddress, eng.count, &gain)
             }
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_normalization_gain failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_normalization_gain") else { return 1 }
         return gain
     }
 
@@ -186,7 +196,7 @@ enum AudioPrep {
         let rc = out.withUnsafeMutableBufferPointer { buf in
             sayso_audio_normalize_in_place(buf.baseAddress, buf.count)
         }
-        precondition(rc == SAYSO_OK.rawValue, "sayso_audio_normalize_in_place failed with \(rc)")
+        guard RustCore.ok(rc, "sayso_audio_normalize_in_place") else { return samples }
         return out
     }
 
@@ -194,8 +204,10 @@ enum AudioPrep {
 
     /// Prepares one chunk for the model: trim and compact silence, then level. Nil when the chunk holds no speech.
     /// Writes directly into the returned Swift buffer (zero Rust audio allocation, zero extra copy).
+    /// On an unexpected core error, passes the audio through unprepared rather than crashing.
     static func prepare(_ samples: ArraySlice<Float>, energies known: [Float]? = nil, options: Options) -> [Float]? {
         var hasSpeech = false
+        var failed = false
         let cOpts = SaysoAudioOptions(enabled: options.enabled, trim_silence: options.trimSilence, normalize: options.normalize)
         let out = Array<Float>(unsafeUninitializedCapacity: samples.count) { dst, initialized in
             var written = 0
@@ -210,9 +222,14 @@ enum AudioPrep {
                                                cOpts, dst.baseAddress, samples.count, &hasSpeech, &written)
                 }
             }
-            precondition(rc == SAYSO_OK.rawValue, "sayso_audio_prepare failed with \(rc)")
-            initialized = hasSpeech ? written : 0
+            if RustCore.ok(rc, "sayso_audio_prepare") {
+                initialized = hasSpeech ? written : 0
+            } else {
+                failed = true
+                initialized = 0
+            }
         }
+        if failed { return Array(samples) }
         return hasSpeech ? out : nil
     }
 }
