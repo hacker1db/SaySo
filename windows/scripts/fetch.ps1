@@ -1,9 +1,8 @@
-# Downloads ONNX Runtime and one Phonon-2 encoder into -Out, checking every file against its pinned SHA-256.
-# Files that are already there and match are kept. Usage: fetch.ps1 -Bench <sayso-bench.exe> -Out <folder> -Encoder int8
+# Downloads ONNX Runtime and Phonon-2 into -Out, checking every file against its pinned SHA-256.
+# Files that are already there and match are kept. Usage: fetch.ps1 -Bench <sayso-bench.exe> -Out <folder>
 param(
     [Parameter(Mandatory)][string]$Bench,
-    [Parameter(Mandatory)][string]$Out,
-    [ValidateSet('int8', 'exact')][string]$Encoder = 'int8'
+    [Parameter(Mandatory)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes Invoke-WebRequest many times slower
@@ -27,7 +26,7 @@ Get-Pinned "https://github.com/microsoft/onnxruntime/releases/download/v$Runtime
 Expand-Archive $zip "$Out/runtime" -Force
 Copy-Item "$Out/runtime/onnxruntime-win-x64-$RuntimeVersion/lib/onnxruntime.dll" "$Out/onnxruntime.dll" -Force
 
-$files = & $Bench files $Encoder
+$files = & $Bench files
 if ($LASTEXITCODE -ne 0) { throw 'sayso-bench could not list the model files' }
 foreach ($line in $files) {
     $sha, $bytes, $name, $url = $line -split ' '

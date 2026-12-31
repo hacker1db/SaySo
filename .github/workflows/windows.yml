@@ -14,7 +14,7 @@ concurrency:
 jobs:
   engine:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: windows
@@ -28,10 +28,7 @@ jobs:
       - run: cargo build --locked --release
       - name: Download the pinned runtime and model
         shell: pwsh
-        run: |
-          foreach ($encoder in 'int8', 'exact') {
-            ./scripts/fetch.ps1 -Bench target/release/sayso-bench.exe -Out "$env:RUNNER_TEMP/sayso" -Encoder $encoder
-          }
+        run: ./scripts/fetch.ps1 -Bench target/release/sayso-bench.exe -Out "$env:RUNNER_TEMP/sayso"
       - name: Synthesize speech clips
         shell: powershell # System.Speech is only in Windows PowerShell
         run: ./scripts/make-clips.ps1 -Out "$env:RUNNER_TEMP/clips"
@@ -42,14 +39,12 @@ jobs:
           $clips = 'short', 'typical', 'medium', 'long' | ForEach-Object { "$env:RUNNER_TEMP/clips/$_.wav" }
           $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
           "CPU: $($cpu.Name), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads`n" | Tee-Object report.md
-          foreach ($encoder in 'int8', 'exact') {
-            foreach ($threads in 1, 2, 4) {
-              & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" $encoder $threads 20 @clips | Tee-Object report.md -Append
-              if ($LASTEXITCODE -ne 0) { throw "the $encoder benchmark failed" }
-            }
+          foreach ($threads in 1, 2, 4) {
+            & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" $threads 20 @clips | Tee-Object report.md -Append
+            if ($LASTEXITCODE -ne 0) { throw 'the benchmark failed' }
           }
           Get-Content report.md | Add-Content $env:GITHUB_STEP_SUMMARY
-          # A wrong decoder or feature graph still runs and prints nonsense, so check the words too. Every one of the six runs
-          # must get this sentence right.
+          # A wrong decoder or feature graph still runs and prints nonsense, so check the words too. Every run must
+          # get this sentence right.
           $right = @(Select-String -Path report.md -Pattern '^- short: Please move the budget meeting to Thursday').Count
-          if ($right -ne 6) { throw "only $right of 6 runs transcribed the short clip correctly" }
+          if ($right -ne 3) { throw "only $right of 3 runs transcribed the short clip correctly" }

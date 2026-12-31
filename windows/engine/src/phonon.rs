@@ -7,7 +7,7 @@ use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::{Tensor, TensorRef};
 
-use crate::model::Encoder;
+use crate::model;
 use crate::tdt::{self, Step};
 use crate::vocab::Vocab;
 use crate::SAMPLE_RATE;
@@ -45,7 +45,7 @@ pub struct Phonon {
 impl Phonon {
     /// Loads the model from `folder` with the ONNX Runtime library at `runtime`. The caller has already checked both against
     /// their pinned hashes (see `model`). `threads` is the number of CPU threads the encoder uses.
-    pub fn load(runtime: &Path, folder: &Path, encoder: Encoder, threads: usize) -> Result<Phonon, Error> {
+    pub fn load(runtime: &Path, folder: &Path, threads: usize) -> Result<Phonon, Error> {
         let environment = ort::init_from(runtime)?.with_name("sayso").with_telemetry(false).build()?;
         let open = |file: &str, threads: usize| -> Result<Session, Error> {
             let mut builder = Session::builder(&environment)?
@@ -58,12 +58,12 @@ impl Phonon {
                 .map_err(|e| e.to_string())?;
             Ok(builder.commit_from_file(folder.join(file))?)
         };
-        let vocab = std::fs::read_to_string(folder.join("vocab.txt"))?;
+        let vocab = std::fs::read_to_string(folder.join(model::VOCAB))?;
         Ok(Phonon {
-            features: open("preprocessor-model.onnx", 1)?,
-            encoder: open(encoder.file(), threads)?,
+            features: open(model::FEATURES, 1)?,
+            encoder: open(model::ENCODER, threads)?,
             // Each decoder step is tiny: handing it to more threads costs more than it saves.
-            decoder: open("decoder_joint-model.onnx", 1)?,
+            decoder: open(model::DECODER, 1)?,
             vocab: Vocab::parse(&vocab).ok_or("vocab.txt is not a Phonon-2 vocabulary")?,
             _environment: environment,
         })

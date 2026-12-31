@@ -1,44 +1,40 @@
 //! Times the speech engine on real files, and lists the pinned model files for download scripts.
 //!
-//!   sayso-bench files [int8|exact]
-//!   sayso-bench run <onnxruntime.dll> <model folder> <int8|exact> <threads> <runs> <clip.wav>...
+//!   sayso-bench files
+//!   sayso-bench run <onnxruntime.dll> <model folder> <threads> <runs> <clip.wav>...
 
 use std::path::Path;
 use std::time::Instant;
 
-use sayso_engine::{model::Encoder, wav, Error, Phonon, Timings, SAMPLE_RATE};
+use sayso_engine::{model, wav, Error, Phonon, Timings, SAMPLE_RATE};
 
-const USAGE: &str = "usage: sayso-bench files <int8|exact>
-       sayso-bench run <onnxruntime.dll> <model folder> <int8|exact> <threads> <runs> <clip.wav>...";
+const USAGE: &str = "usage: sayso-bench files
+       sayso-bench run <onnxruntime.dll> <model folder> <threads> <runs> <clip.wav>...";
 
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["files", encoder] => {
-            for file in parse_encoder(encoder)?.files() {
+        ["files"] => {
+            for file in model::FILES {
                 println!("{} {} {} {}", file.sha256, file.bytes, file.name, file.url());
             }
             Ok(())
         }
-        ["run", runtime, folder, encoder, threads, runs, ref clips @ ..] if !clips.is_empty() => {
-            run(Path::new(runtime), Path::new(folder), parse_encoder(encoder)?, threads.parse()?, runs.parse()?, clips)
+        ["run", runtime, folder, threads, runs, ref clips @ ..] if !clips.is_empty() => {
+            run(Path::new(runtime), Path::new(folder), threads.parse()?, runs.parse()?, clips)
         }
         _ => Err(USAGE.into()),
     }
 }
 
-fn parse_encoder(name: &str) -> Result<Encoder, Error> {
-    Encoder::ALL.into_iter().find(|e| e.name() == name).ok_or_else(|| USAGE.into())
-}
-
-fn run(runtime: &Path, folder: &Path, encoder: Encoder, threads: usize, runs: usize, clips: &[&str]) -> Result<(), Error> {
+fn run(runtime: &Path, folder: &Path, threads: usize, runs: usize, clips: &[&str]) -> Result<(), Error> {
     if runs == 0 {
         return Err(USAGE.into());
     }
     let started = Instant::now();
-    let mut phonon = Phonon::load(runtime, folder, encoder, threads)?;
-    println!("## {} encoder, {threads} thread(s), {runs} runs\n", encoder.name());
+    let mut phonon = Phonon::load(runtime, folder, threads)?;
+    println!("## {threads} thread(s), {runs} runs\n");
     println!("Model load: {:.0} ms\n", ms(started.elapsed()));
     println!("| Clip | Audio s | First ms | Median ms | p95 ms | Features | Encoder | Decoder | Real-time factor |");
     println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
