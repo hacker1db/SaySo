@@ -1,0 +1,93 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", "core/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", "core/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    # GitHub hands out Intel and AMD machines at random, and they run the model differently. Three jobs make it likely that
+    # both kinds are covered.
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release -p sayso-engine
+      - name: Download the pinned runtime and model
+        shell: pwsh
+        run: ./scripts/fetch.ps1 -Bench target/release/sayso-bench.exe -Out "$env:RUNNER_TEMP/sayso"
+      - name: Synthesize speech clips
+        shell: powershell # System.Speech is only in Windows PowerShell
+        run: ./scripts/make-clips.ps1 -Out "$env:RUNNER_TEMP/clips"
+      - name: Run the model and time it
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP/sayso"
+          $clips = 'short', 'typical', 'medium', 'long' | ForEach-Object { "$env:RUNNER_TEMP/clips/$_.wav" }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          "CPU: $($cpu.Name), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads`n" | Tee-Object report.md
+          foreach ($threads in 1, 2, 4) {
+            & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" $threads 15 $clips[1] | Tee-Object report.md -Append
+            if ($LASTEXITCODE -ne 0) { throw 'the benchmark failed' }
+          }
+          # A wrong decoder or feature graph still runs and prints nonsense, so every clip must come back word for word.
+          $lines = & target/release/sayso-bench.exe run "$dir/onnxruntime.dll" "$dir/model" 2 5 @clips
+          if ($LASTEXITCODE -ne 0) { throw 'the benchmark failed' }
+          $lines | Tee-Object report.md -Append
+          Get-Content report.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          foreach ($name in 'short', 'typical', 'medium', 'long') {
+            $expected = "- ${name}: " + (Get-Content "$env:RUNNER_TEMP/clips/$name.txt" -Raw)
+            if ($lines -cnotcontains $expected) { throw "wrong words for the $name clip" }
+          }
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt -p sayso -p sayso-engine --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Download the pinned runtime and model
+        shell: pwsh
+        run: ./scripts/fetch.ps1 -Bench target/release/sayso-bench.exe -Out "$env:RUNNER_TEMP/sayso"
+      - name: Synthesize speech clips
+        shell: powershell # System.Speech is only in Windows PowerShell
+        run: ./scripts/make-clips.ps1 -Out "$env:RUNNER_TEMP/sayso"
+      - name: Dictate a clip through the app's own engine thread
+        shell: pwsh
+        run: |
+          $env:SAYSO_TEST_DIR = "$env:RUNNER_TEMP/sayso"
+          cargo test --locked --release -p sayso -- --ignored --nocapture
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1 -Exe target/release/sayso.exe -Fetched "$env:RUNNER_TEMP/sayso" -Out "$env:RUNNER_TEMP/SaySo-Windows"
+      - name: Start the packaged app and hold the key
+        shell: pwsh
+        run: ./scripts/smoke-test.ps1 -App "$env:RUNNER_TEMP/SaySo-Windows" -Model "$env:RUNNER_TEMP/sayso/model"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: SaySo-Windows-x64
+          path: ${{ runner.temp }}/SaySo-Windows
+          if-no-files-found: error

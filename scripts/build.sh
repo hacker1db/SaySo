@@ -15,6 +15,13 @@ case "$channel" in
 esac
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
+# Build the pure-Rust core static library first (zero external crates; deterministic, offline-safe).
+CARGO="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
+if [[ ! -x "$CARGO" ]]; then
+  echo "Rust cargo not found (tried PATH and $HOME/.cargo/bin/cargo)." >&2
+  exit 1
+fi
+"$CARGO" build --release --manifest-path core/Cargo.toml --locked --offline
 # SwiftPM fetches phonon-coreml (pinned in Package.swift / Package.resolved) and links its decoder statically.
 # --force-resolved-versions: build exactly what Package.resolved pins (fails if it is missing or stale) instead of re-resolving.
 swift build -c release --product Sayso --force-resolved-versions

@@ -1,0 +1,4 @@
+module CSaysoCore {
+    header "sayso_core.h"
+    export *
+}

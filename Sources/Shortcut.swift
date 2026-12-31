@@ -1,3 +1,4 @@
+import CSaysoCore
 import Foundation
 
 /// Which key starts and stops dictation. Modifier triggers use a double-tap to start and a single tap
@@ -40,40 +41,24 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
 
     /// Device-dependent modifier bit for one physical key (left/right are reported separately).
     static func deviceMask(forKeyCode code: UInt16) -> UInt? {
-        switch code {
-        case 55: return 0x08    // left ⌘
-        case 54: return 0x10    // right ⌘
-        case 58: return 0x20    // left ⌥
-        case 61: return 0x40    // right ⌥
-        case 56: return 0x02    // left ⇧
-        case 60: return 0x04    // right ⇧
-        case 59: return 0x01    // left ⌃
-        case 62: return 0x2000  // right ⌃
-        default: return nil
-        }
+        var has = false, mask = 0
+        let rc = sayso_shortcut_device_mask(code, &has, &mask)
+        guard RustCore.ok(rc, "sayso_shortcut_device_mask"), has else { return nil }
+        return UInt(mask)
     }
 
-    /// Combined left+right device bits for the modifier family of `code`. Used to tell real hardware
-    /// events (which set a left/right device bit) from synthetic events that only set the generic flag.
+    /// Combined left+right device bits for the modifier family of `code`.
     static func devicePairMask(forKeyCode code: UInt16) -> UInt? {
-        switch code {
-        case 54, 55: return 0x08 | 0x10
-        case 58, 61: return 0x20 | 0x40
-        case 56, 60: return 0x02 | 0x04
-        case 59, 62: return 0x01 | 0x2000
-        default: return nil
-        }
+        var has = false, mask = 0
+        let rc = sayso_shortcut_device_pair_mask(code, &has, &mask)
+        guard RustCore.ok(rc, "sayso_shortcut_device_pair_mask"), has else { return nil }
+        return UInt(mask)
     }
 
     /// Whether the physical modifier key `code` is currently down given `rawFlags` and whether its
-    /// generic modifier flag (e.g. `.command` for ⌘) is set. Prefers the left/right device bit when
-    /// any device bit for that pair is present; falls back to `genericFlagPresent` for synthetic events.
+    /// generic modifier flag (e.g. `.command` for ⌘) is set.
     static func isKeyDown(keyCode code: UInt16, rawFlags: UInt, genericFlagPresent: Bool) -> Bool {
-        guard genericFlagPresent else { return false }
-        if let mask = deviceMask(forKeyCode: code), let pair = devicePairMask(forKeyCode: code), (rawFlags & pair) != 0 {
-            return (rawFlags & mask) != 0
-        }
-        return true
+        sayso_shortcut_is_key_down(code, Int(rawFlags), genericFlagPresent)
     }
 
     /// Hardware key codes (kVK_*) that count as this trigger in flags-changed events.
@@ -89,92 +74,60 @@ enum ShortcutTrigger: String, CaseIterable, Identifiable {
     }
 }
 
-/// Pure double-tap / single-tap / hold-to-talk recognizer for a modifier key.
-/// Double-tap starts immediately on the second key-down (cutting key-up latency); pressing another key before
-/// releasing cancels that speculative start. Holding the trigger alone for `holdDelay` starts hold-to-talk;
-/// releasing it finishes. Pressing another key while holding means the user wanted a shortcut, so that recording is cancelled.
-/// A "tap" is a press and release of the trigger alone, short enough not to be a held shortcut.
-/// Any other key or modifier press during the tap spoils it, so ⌘C, ⌘⇧4 and friends never trigger dictation.
+/// Pure double-tap / single-tap / hold-to-talk recognizer backed by `SaysoTapGesture` in Rust
+/// (`core/src/shortcut.rs`, stack-allocated, zero heap allocation).
 struct TapGesture {
     enum Output: Equatable { case none, start, stop, cancel }
 
-    var maxTap: TimeInterval = 0.35    // longest press that still counts as a tap
-    var maxGap: TimeInterval = 0.45    // longest pause between the two taps of a double-tap
-    /// How long the trigger must be held alone to start hold-to-talk. Longer than `maxTap` by more than `holdTolerance`, so one
-    /// press is never both: at equal limits, releasing a slow tap started a recording and ended it in the same moment.
-    var holdDelay: TimeInterval = 0.40
-    static let holdTolerance: TimeInterval = 0.01   // the timer may fire slightly early
-    private(set) var holdActive = false
-    /// A trigger key is currently down (as far as the recognizer knows).
-    var isPressed: Bool { downAt != nil }
+    static let holdTolerance: TimeInterval = 0.01
+    private var state: SaysoTapGesture = sayso_gesture_new()
 
-    private var downAt: TimeInterval?
-    private var downKeyCode: UInt16?
-    private var spoiled = false
-    private var lastTapUp: TimeInterval?
-    private var startedOnDown = false
+    var maxTap: TimeInterval {
+        get { state.max_tap }
+        set { state.max_tap = newValue }
+    }
+    var maxGap: TimeInterval {
+        get { state.max_gap }
+        set { state.max_gap = newValue }
+    }
+    var holdDelay: TimeInterval {
+        get { state.hold_delay }
+        set { state.hold_delay = newValue }
+    }
+    var holdActive: Bool { state.hold_active }
+    var isPressed: Bool {
+        var copy = state
+        return sayso_gesture_is_pressed(&copy)
+    }
 
-    /// Records a trigger press. Returns `.start` immediately on the second press of a double-tap.
-    /// If the same physical key goes down again while already marked down, macOS dropped the previous
-    /// key-up (e.g. lock screen or Secure Input), so we recover cleanly instead of eating the press.
+    private static func map(_ raw: UInt8) -> Output {
+        switch raw {
+        case UInt8(SAYSO_GESTURE_START.rawValue): return .start
+        case UInt8(SAYSO_GESTURE_STOP.rawValue): return .stop
+        case UInt8(SAYSO_GESTURE_CANCEL.rawValue): return .cancel
+        default: return .none
+        }
+    }
+
     @discardableResult
     mutating func triggerDown(at t: TimeInterval, keyCode: UInt16? = nil, active: Bool = false) -> Output {
-        if downAt != nil {
-            if let prev = downKeyCode, let code = keyCode, prev == code {
-                downAt = nil; downKeyCode = nil; spoiled = false; holdActive = false; startedOnDown = false
-            } else {
-                // A second press while another trigger key is held (e.g. both ⌘ keys) is never a clean tap, and must not clear a spoil.
-                spoiled = true; lastTapUp = nil
-                return .none
-            }
-        }
-        downAt = t
-        downKeyCode = keyCode
-        spoiled = false
-        startedOnDown = false
-        if !active, let last = lastTapUp, t - last <= maxGap {
-            lastTapUp = nil
-            startedOnDown = true
-            return .start
-        }
-        return .none
+        Self.map(sayso_gesture_trigger_down(&state, t, keyCode != nil, keyCode ?? 0, active))
     }
 
-    /// `active` is true while dictation is listening: then a single tap stops it.
     mutating func triggerUp(at t: TimeInterval, active: Bool) -> Output {
-        guard let down = downAt else { return .none }
-        downAt = nil
-        downKeyCode = nil
-        if startedOnDown { startedOnDown = false; lastTapUp = nil; return .none }
-        if holdActive { holdActive = false; lastTapUp = nil; return .stop }
-        guard !spoiled, t - down <= maxTap else { lastTapUp = nil; return .none }
-        if active { lastTapUp = nil; return .stop }
-        lastTapUp = t
-        return .none
+        Self.map(sayso_gesture_trigger_up(&state, t, active))
     }
 
-    /// Any other key or modifier press: the current press is no longer a clean tap, and a pending first tap is void.
     @discardableResult
     mutating func otherInput() -> Output {
-        if downAt != nil { spoiled = true }
-        lastTapUp = nil
-        if holdActive || startedOnDown {
-            holdActive = false
-            startedOnDown = false
-            return .cancel
-        }
-        return .none
+        Self.map(sayso_gesture_other_input(&state))
     }
 
-    /// Called `holdDelay` after a press. Starts hold-to-talk if the trigger is still held alone and nothing is listening.
     mutating func holdCheck(at t: TimeInterval, active: Bool) -> Output {
-        guard let down = downAt, !spoiled, !active, !holdActive, !startedOnDown, t - down >= holdDelay - Self.holdTolerance else { return .none }
-        holdActive = true; lastTapUp = nil
-        return .start
+        Self.map(sayso_gesture_hold_check(&state, t, active))
     }
 
-    /// Clears any stale press state (e.g. after sleep/wake or screen unlock).
     mutating func reset() {
-        downAt = nil; downKeyCode = nil; spoiled = false; lastTapUp = nil; holdActive = false; startedOnDown = false
+        sayso_gesture_reset(&state)
     }
 }
